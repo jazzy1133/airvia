@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">Airvia</string>
     <string name="volume_key_service_name">Airvia volume buttons</string>
-    <string name="volume_key_service_desc">Optional. While Airvia is casting, the phone\'s volume buttons change the speaker volume in every app. Airvia only looks at the volume keys; it does not read your screen or anything you type.</string>
+    <string name="volume_key_service_desc">Optional fallback. While Airvia is casting, it checks whether the volume buttons reach the speaker; only when a press misses it (some phones send the buttons to the music app in front), Airvia handles the volume buttons itself. It sees only the volume buttons and never reads your screen.</string>
 </resources>

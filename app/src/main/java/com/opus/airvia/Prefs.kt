@@ -370,12 +370,39 @@ object Prefs {
 
     // --- Auto-reconnect (1.3.0) ----------------------------------------------
 
-    /** "Don't ask again" for the start-up volume-button service prompt. */
-    fun keyServicePromptDismissed(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("key_service_prompt_dismissed", false)
+    // --- Volume-key fallback (issue #5) -------------------------------
 
-    fun saveKeyServicePromptDismissed(ctx: Context, dismissed: Boolean) {
-        prefs(ctx).edit().putBoolean("key_service_prompt_dismissed", dismissed).apply()
+    /** When the volume keys were last seen to MISS Airvia's session on
+     *  this phone (epoch ms), 0 = never. Makes the fallback take over
+     *  from the first key of later casts. */
+    fun keyLeakAt(ctx: Context): Long = prefs(ctx).getLong("key_leak_at", 0L)
+
+    /** How that miss was seen: "probe" (key service) or "silencer"
+     *  (phone media volume raised mid-cast). */
+    fun keyLeakSource(ctx: Context): String =
+        prefs(ctx).getString("key_leak_source", "") ?: ""
+
+    fun saveKeyLeak(ctx: Context, source: String) {
+        prefs(ctx).edit()
+            .putLong("key_leak_at", System.currentTimeMillis())
+            .putString("key_leak_source", source)
+            .apply()
+    }
+
+    /** When a key was last seen to REACH Airvia's session (epoch ms). */
+    fun keyRoutedAt(ctx: Context): Long = prefs(ctx).getLong("key_routed_at", 0L)
+
+    fun saveKeyRouted(ctx: Context) {
+        prefs(ctx).edit().putLong("key_routed_at", System.currentTimeMillis()).apply()
+    }
+
+    /** "Reset": forget what was learned about this phone. */
+    fun clearKeyCheck(ctx: Context) {
+        prefs(ctx).edit()
+            .remove("key_leak_at")
+            .remove("key_leak_source")
+            .remove("key_routed_at")
+            .apply()
     }
 
     /** Reconnect speakers whose session dropped unexpectedly while the

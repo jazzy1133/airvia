@@ -1,5 +1,10 @@
 package com.opus.airvia
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -52,7 +58,10 @@ fun TuneScreen(
     metaAccessGranted: Boolean,
     onGrantMetaAccess: () -> Unit,
     keyServiceEnabled: Boolean = false,
+    keyLeakAt: Long = 0L,
+    keyRoutedAt: Long = 0L,
     onOpenKeyService: () -> Unit = {},
+    onResetKeyCheck: () -> Unit = {},
     placeholderEnabled: Boolean,
     onTogglePlaceholder: (Boolean) -> Unit,
     apps: List<AppEntry>,
@@ -102,12 +111,25 @@ fun TuneScreen(
     lipSyncValues: Map<String, Int> = emptyMap(),
     onLipSyncChange: (Speaker, Int) -> Unit = { _, _ -> },
 ) {
-    // Per-app picker search (1.3.5): filters the list below by app
-    // name or package name; filtering never changes the selection.
-    var appQuery by remember { mutableStateOf("") }
-    val shownApps = filterApps(apps, appQuery)
+    // The per-app list lives on its own screen: it can hold hundreds
+    // of apps and used to push every setting below it out of reach.
+    var pickingApps by remember { mutableStateOf(false) }
+    // Hoisted so coming back from the picker keeps the scroll position.
+    val listState = rememberLazyListState()
+    BackHandler(enabled = pickingApps) { pickingApps = false }
+    if (pickingApps) {
+        CaptureAppsScreen(
+            apps = apps,
+            selectedApps = selectedApps,
+            onToggleApp = onToggleApp,
+            onCaptureAllApps = onCaptureAllApps,
+            onBack = { pickingApps = false },
+        )
+        return
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
@@ -322,62 +344,7 @@ fun TuneScreen(
                     if (selectedApps.isNotEmpty()) {
                         TextButton(onClick = onCaptureAllApps) { Text("Reset") }
                     }
-                }
-            }
-        }
-        item {
-            OutlinedTextField(
-                value = appQuery,
-                onValueChange = { appQuery = it },
-                label = {
-                    Text(
-                        "Search apps",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    cursorColor = MaterialTheme.colorScheme.primary,
-                ),
-            )
-        }
-        if (appQuery.isNotBlank() && shownApps.isEmpty()) {
-            item {
-                Text(
-                    "No apps match your search.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        items(shownApps, key = { it.packageName }) { app ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    checked = app.packageName in selectedApps,
-                    onCheckedChange = { checked -> onToggleApp(app.packageName, checked) },
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        app.label,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        app.packageName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Button(onClick = { pickingApps = true }) { Text("Choose apps") }
                 }
             }
         }
@@ -503,10 +470,10 @@ fun TuneScreen(
             }
         }
 
-        // --- Volume buttons fallback (opt-in) ---------------------------
+        // --- Volume control: opt-in volume-key fallback ------------------
         item {
             Text(
-                "Volume buttons",
+                "Volume control",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -522,33 +489,41 @@ fun TuneScreen(
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
-                        if (keyServiceEnabled) {
-                            "Volume-button fallback is on."
-                        } else {
-                            "Buttons don't control the speaker from other apps?"
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
+                        "Volume buttons not changing the speaker's volume? " +
+                            "Give Airvia accessibility permission.",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        "Some phones (Xiaomi HyperOS in particular) send the " +
-                            "volume keys to the phone instead of the speaker " +
-                            "while another app is in front. Turning on the " +
-                            "\"Airvia volume buttons\" accessibility service " +
-                            "fixes that. It only watches the volume keys, and " +
-                            "only while you are casting; it never reads your " +
-                            "screen. Optional — leave it off if the buttons " +
-                            "already work.",
+                        "Tap Accessibility, then Downloaded apps → " +
+                            "Airvia volume buttons → turn on.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Button(onClick = onOpenKeyService) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            if (keyServiceEnabled) "Accessibility settings"
-                            else "Turn on in Accessibility settings",
+                            if (keyServiceEnabled) "Enabled" else "Disabled",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (keyServiceEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
+                        // Hidden for now: forgets what Airvia detected
+                        // about this phone (keyLeakAt / keyRoutedAt).
+                        if (SHOW_KEY_RESET && (keyLeakAt > 0L || keyRoutedAt > 0L)) {
+                            TextButton(onClick = onResetKeyCheck) { Text("Reset") }
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Button(onClick = onOpenKeyService) { Text("Accessibility") }
                     }
                 }
             }
@@ -915,3 +890,122 @@ private fun EqBandRow(label: String, db: Double, onChange: (Double) -> Unit) {
 
 private fun freqLabel(hz: Int): String =
     if (hz >= 1000) "${hz / 1000} kHz" else "$hz Hz"
+
+/** Shows the volume-control "Reset" button (detection reset). Hidden
+ *  for now; the code path stays. */
+private const val SHOW_KEY_RESET = false
+
+/**
+ * Full-screen per-app capture picker (opened from the Tune tab's
+ * "Capture from" card). Search filters by app name or package name;
+ * filtering never changes the selection. Back (system or arrow)
+ * returns to the Tune tab.
+ */
+@Composable
+private fun CaptureAppsScreen(
+    apps: List<AppEntry>,
+    selectedApps: Set<String>,
+    onToggleApp: (String, Boolean) -> Unit,
+    onCaptureAllApps: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var appQuery by remember { mutableStateOf("") }
+    val shownApps = filterApps(apps, appQuery)
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 12.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Capture from",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    if (selectedApps.isEmpty()) "All apps — tick apps to limit the cast"
+                    else "${selectedApps.size} app(s) selected · next cast",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (selectedApps.isNotEmpty()) {
+                TextButton(onClick = onCaptureAllApps) { Text("All apps") }
+            }
+        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
+        ) {
+            item {
+                OutlinedTextField(
+                    value = appQuery,
+                    onValueChange = { appQuery = it },
+                    label = {
+                        Text(
+                            "Search apps",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        cursorColor = MaterialTheme.colorScheme.primary,
+                    ),
+                )
+            }
+            if (appQuery.isNotBlank() && shownApps.isEmpty()) {
+                item {
+                    Text(
+                        "No apps match your search.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            items(shownApps, key = { it.packageName }) { app ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = app.packageName in selectedApps,
+                        onCheckedChange = { checked -> onToggleApp(app.packageName, checked) },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            app.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            app.packageName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
