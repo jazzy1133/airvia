@@ -142,14 +142,13 @@ class VolumeBarOverlay(private val ctx: Context) {
 
     /**
      * Dark pill: speaker icon, full-width track, filled level with a
-     * knob, percent. The fill glides to each new level and the icon
-     * gives a small pulse on every change.
+     * knob, percent. The fill glides to each new level; the icon stays
+     * still (a pulse per step looked like shaking during a held key).
      */
     private class BarView(ctx: Context) : View(ctx) {
         private val d = ctx.resources.displayMetrics.density
         private var target = 0
         private var shown = 0f
-        private var pulse = 0f
         private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF0242428.toInt() }
         private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55FFFFFF }
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
@@ -176,10 +175,8 @@ class VolumeBarOverlay(private val ctx: Context) {
         }
 
         private var levelAnim: ValueAnimator? = null
-        private var pulseAnim: ValueAnimator? = null
 
         fun setLevel(p: Int, animate: Boolean) {
-            val changed = p != target
             target = p
             levelAnim?.cancel()
             if (!animate) {
@@ -196,22 +193,10 @@ class VolumeBarOverlay(private val ctx: Context) {
                 }
                 start()
             }
-            if (changed) {
-                pulseAnim?.cancel()
-                pulseAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 280
-                    addUpdateListener {
-                        pulse = it.animatedValue as Float
-                        invalidate()
-                    }
-                    start()
-                }
-            }
         }
 
         fun stopAnimations() {
             levelAnim?.cancel()
-            pulseAnim?.cancel()
             animate().cancel()
         }
 
@@ -221,17 +206,12 @@ class VolumeBarOverlay(private val ctx: Context) {
             rect.set(0f, 0f, w, h)
             c.drawRoundRect(rect, h / 2, h / 2, bg)
 
-            // Icon with a small "bump" on each change (peaks mid-way).
             val icon = if (target <= 40) down else up
             val isz = (24 * d).toInt()
             val ix = (16 * d).toInt()
             val iy = ((h - isz) / 2).toInt()
-            val bump = 1f + 0.22f * Math.sin(Math.PI * pulse).toFloat()
-            c.save()
-            c.scale(bump, bump, ix + isz / 2f, iy + isz / 2f)
             icon?.setBounds(ix, iy, ix + isz, iy + isz)
             icon?.draw(c)
-            c.restore()
 
             val tl = ix + isz + 12 * d
             val tr = w - 62 * d

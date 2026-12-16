@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 
@@ -73,10 +74,14 @@ class VolumeKeyService : AccessibilityService() {
         syncCastState()
 
         if (event.action == KeyEvent.ACTION_UP) {
+            if (code == repeatCode) stopRepeat()
             if (passedDown.remove(code)) return false
             return fallback.intercepting
         }
         if (event.action != KeyEvent.ACTION_DOWN) return fallback.intercepting
+        // Our own repeat drives a held key; ignore any system repeats so
+        // a hold never runs at double speed on phones that send them.
+        if (event.repeatCount > 0 && code == repeatCode) return true
 
         val dir = if (code == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
         return when (fallback.onKeyDown(dir, SystemClock.uptimeMillis())) {
@@ -91,6 +96,7 @@ class VolumeKeyService : AccessibilityService() {
             }
             KeyFallback.Decision.CONSUME -> {
                 step(dir)
+                startRepeat(code, dir)
                 true
             }
         }
@@ -113,6 +119,7 @@ class VolumeKeyService : AccessibilityService() {
             seenEpoch = -1
             fallback.onCastStop()
             main.removeCallbacks(check)
+            stopRepeat()
             passedDown.clear()
         }
     }
@@ -135,6 +142,44 @@ class VolumeKeyService : AccessibilityService() {
                 "fallback now handles the buttons",
         )
         if (leaked != 0) step(leaked)
+    }
+
+    // --- Held key ---------------------------------------------------
+    // Key repeats are made by the input dispatcher, AFTER the
+    // accessibility key filter, so a held key reaches this service as
+    // one DOWN and one UP. While intercepting we repeat it ourselves,
+    // with the system's initial delay, until the UP arrives.
+
+    private var repeatCode = KeyEvent.KEYCODE_UNKNOWN
+    private var repeatDir = 0
+    private var repeatCount = 0
+
+    private val repeat = object : Runnable {
+        override fun run() {
+            if (repeatCode == KeyEvent.KEYCODE_UNKNOWN || !fallback.intercepting) return
+            step(repeatDir)
+            // Safety cap: a full sweep is 100 / STEP_PCT steps; a lost UP
+            // must never keep pushing the speaker.
+            if (++repeatCount >= MAX_REPEATS) {
+                stopRepeat()
+                return
+            }
+            main.postDelayed(this, REPEAT_INTERVAL_MS)
+        }
+    }
+
+    private fun startRepeat(code: Int, dir: Int) {
+        stopRepeat()
+        repeatCode = code
+        repeatDir = dir
+        main.postDelayed(repeat, ViewConfiguration.getKeyRepeatTimeout().toLong())
+    }
+
+    private fun stopRepeat() {
+        main.removeCallbacks(repeat)
+        repeatCode = KeyEvent.KEYCODE_UNKNOWN
+        repeatDir = 0
+        repeatCount = 0
     }
 
     /** Apply [steps] key presses to every speaker and show the bar. */
@@ -160,6 +205,7 @@ class VolumeKeyService : AccessibilityService() {
 
     override fun onDestroy() {
         main.removeCallbacks(check)
+        stopRepeat()
         VolumeKeys.providerListener = null
         toast?.cancel()
         overlay?.remove()
@@ -171,6 +217,11 @@ class VolumeKeyService : AccessibilityService() {
     companion object {
         /** Fallback step; matches the media-session path in [VolumeKeys]. */
         private const val STEP_PCT = 5
+
+        /** Held key: one step every this many ms after the initial delay. */
+        private const val REPEAT_INTERVAL_MS = 100L
+
+        private const val MAX_REPEATS = 100 / STEP_PCT
 
         /**
          * Open the Accessibility list. The one-service details screen
