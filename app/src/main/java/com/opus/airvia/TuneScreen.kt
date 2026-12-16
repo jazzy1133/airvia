@@ -51,6 +51,8 @@ fun TuneScreen(
     nowPlaying: NowPlayingInfo?,
     metaAccessGranted: Boolean,
     onGrantMetaAccess: () -> Unit,
+    keyServiceEnabled: Boolean = false,
+    onOpenKeyService: () -> Unit = {},
     placeholderEnabled: Boolean,
     onTogglePlaceholder: (Boolean) -> Unit,
     apps: List<AppEntry>,
@@ -462,6 +464,57 @@ fun TuneScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // --- Volume buttons fallback (opt-in) ---------------------------
+        item {
+            Text(
+                "Volume buttons",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        if (keyServiceEnabled) {
+                            "Volume-button fallback is on."
+                        } else {
+                            "Buttons don't control the speaker from other apps?"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Some phones (Xiaomi HyperOS in particular) send the " +
+                            "volume keys to the phone instead of the speaker " +
+                            "while another app is in front. Turning on the " +
+                            "\"Airvia volume buttons\" accessibility service " +
+                            "fixes that. It only watches the volume keys, and " +
+                            "only while you are casting; it never reads your " +
+                            "screen. Optional — leave it off if the buttons " +
+                            "already work.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = onOpenKeyService) {
+                        Text(
+                            if (keyServiceEnabled) "Accessibility settings"
+                            else "Turn on in Accessibility settings",
+                        )
                     }
                 }
             }

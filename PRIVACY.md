@@ -35,7 +35,10 @@ Airvia asks only for what streaming needs: network access and local
 network discovery, audio capture, running the cast as a foreground
 service, and notifications. Notification access is optional — it is only
 used to recover the volume buttons if another app takes them over while
-you are casting.
+you are casting. An optional accessibility service ("Airvia volume
+buttons") can be turned on to make the volume buttons control the speaker
+in every app; it receives only the volume-key presses while a cast is
+running, reads no screen content, and sends nothing anywhere.
 
 ## Third-party software
 
