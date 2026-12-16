@@ -44,6 +44,7 @@ object PhoneSilencer {
 
     private var savedIndex = -1
     private var audioManager: AudioManager? = null
+    private var appContext: Context? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private val guard = object : Runnable {
@@ -55,6 +56,10 @@ object PhoneSilencer {
                     am.getStreamVolume(AudioManager.STREAM_MUSIC) != 0
                 ) {
                     am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                    // Most likely a volume key that missed Airvia's
+                    // session: remember it, so the opt-in key fallback
+                    // is offered / engaged on this phone.
+                    appContext?.let { Prefs.saveKeyLeak(it, "silencer") }
                     LogBus.log(
                         "[silencer] re-zeroed phone media volume " +
                             "(something raised it while casting)",
@@ -72,6 +77,7 @@ object PhoneSilencer {
         if (engaged) return
         val am = ctx.getSystemService(AudioManager::class.java) ?: return
         audioManager = am
+        appContext = ctx.applicationContext
         // If a previous run died mid-cast, heal its stale save FIRST,
         // so the index we save now is the user's real pre-cast volume,
         // not the 0 the dead run left behind.

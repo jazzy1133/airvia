@@ -32,6 +32,18 @@ object VolumeKeys {
     @Volatile
     private var provider: VolumeProvider? = null
 
+    /** Set by [VolumeKeyService]: told whenever a volume key (or the
+     *  system slider) reached our VolumeProvider, i.e. the primary
+     *  path worked. Main thread. */
+    @Volatile
+    var providerListener: (() -> Unit)? = null
+
+    /** Bumped on every cast start, so the key service can tell one
+     *  cast from the next. */
+    @Volatile
+    var castEpoch: Int = 0
+        private set
+
     /** Set by CastService: media-button stop/pause lands here. */
     @Volatile
     var stopHandler: (() -> Unit)? = null
@@ -54,11 +66,13 @@ object VolumeKeys {
             CastEngine.volumePct,
         ) {
             override fun onSetVolumeTo(volume: Int) {
+                providerListener?.invoke()
                 CastEngine.setAllVolumes(volume)
             }
 
             override fun onAdjustVolume(direction: Int) {
                 if (direction != 0) {
+                    providerListener?.invoke()
                     CastEngine.stepAllVolumes(direction * 5)
                 }
             }
@@ -141,7 +155,8 @@ object VolumeKeys {
     }
 
     @Volatile
-    private var casting: Boolean = false
+    var casting: Boolean = false
+        private set
 
     /**
      * Heartbeat re-assertion (1.3.1, issue #5): the system re-picks
@@ -170,6 +185,7 @@ object VolumeKeys {
         val was = casting
         casting = active
         if (active && !was) {
+            castEpoch++
             main.removeCallbacks(heartbeat)
             main.postDelayed(heartbeat, HEARTBEAT_MS)
         } else if (!active) {
