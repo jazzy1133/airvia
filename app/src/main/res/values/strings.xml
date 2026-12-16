@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Airvia</string>
+    <string name="volume_key_service_name">Airvia volume buttons</string>
+    <string name="volume_key_service_desc">Optional. While Airvia is casting, the phone\'s volume buttons change the speaker volume in every app. Airvia only looks at the volume keys; it does not read your screen or anything you type.</string>
 </resources>

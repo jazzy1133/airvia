@@ -76,6 +76,9 @@ class MainActivity : ComponentActivity() {
 
         /** Splash plays once per process, not per activity recreate. */
         private var splashShownThisProcess = false
+
+        /** The volume-button prompt is offered at most once per process. */
+        private var keyServicePromptOfferedThisProcess = false
     }
 
     private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
@@ -136,6 +139,8 @@ class MainActivity : ComponentActivity() {
     private var eqPreamp by mutableStateOf(0.0)
     private var nowPlaying by mutableStateOf<NowPlayingInfo?>(null)
     private var metaAccessGranted by mutableStateOf(false)
+    private var keyServiceEnabled by mutableStateOf(false)
+    private var keyServicePrompt by mutableStateOf(false)
     private var installedApps by mutableStateOf<List<AppEntry>>(emptyList())
     private var selectedApps by mutableStateOf<Set<String>>(emptySet())
     private var placeholderMeta by mutableStateOf(true)
@@ -276,6 +281,7 @@ class MainActivity : ComponentActivity() {
                 SpeakerOptionsDialog()
                 DoctorDialog()
                 UpdateDialog()
+                KeyServiceDialog()
             }
         }
     }
@@ -377,6 +383,53 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Start-up offer for the opt-in volume-button service. Android
+     * never lets an app switch an accessibility service on by itself,
+     * so this explains it and opens the system screen. "Not now" asks
+     * again next launch; "Don't ask again" is remembered.
+     */
+    @Composable
+    private fun KeyServiceDialog() {
+        if (!keyServicePrompt) return
+        AlertDialog(
+            onDismissRequest = { keyServicePrompt = false },
+            title = { Text("Volume buttons in other apps?") },
+            text = {
+                Text(
+                    "To make the volume buttons control the speaker " +
+                        "while another app is in front, turn on the " +
+                        "\"Airvia volume buttons\" accessibility service. " +
+                        "It only watches the volume keys, only while " +
+                        "you are casting, and never reads your screen. " +
+                        "Optional — skip it if the buttons already work.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    keyServicePrompt = false
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                        )
+                    } catch (_: Exception) {
+                    }
+                }) { Text("Open settings") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        Prefs.saveKeyServicePromptDismissed(this@MainActivity, true)
+                        keyServicePrompt = false
+                    }) { Text("Don't ask again") }
+                    TextButton(onClick = { keyServicePrompt = false }) {
+                        Text("Not now")
+                    }
+                }
+            },
+        )
+    }
+
     @Composable
     private fun UpdateDialog() {
         val offer = updateOffer ?: return
@@ -418,6 +471,14 @@ class MainActivity : ComponentActivity() {
         scanning = true
         lastSpeaker = Prefs.lastSpeaker(this)
         metaAccessGranted = NowPlaying.accessGranted(this)
+        keyServiceEnabled = VolumeKeyService.isEnabled(this)
+        if (!keyServiceEnabled &&
+            !keyServicePromptOfferedThisProcess &&
+            !Prefs.keyServicePromptDismissed(this)
+        ) {
+            keyServicePromptOfferedThisProcess = true
+            keyServicePrompt = true
+        }
         discovery?.start()
         mainHandler.removeCallbacks(zeroResultsRecheck)
         mainHandler.postDelayed(zeroResultsRecheck, 6000)
@@ -591,6 +652,7 @@ class MainActivity : ComponentActivity() {
                         onClick = {
                             tab = 1
                             metaAccessGranted = NowPlaying.accessGranted(this@MainActivity)
+                            keyServiceEnabled = VolumeKeyService.isEnabled(this@MainActivity)
                         },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                         label = { Text("Tune") },
@@ -680,6 +742,15 @@ class MainActivity : ComponentActivity() {
                         },
                         nowPlaying = nowPlaying,
                         metaAccessGranted = metaAccessGranted,
+                        keyServiceEnabled = keyServiceEnabled,
+                        onOpenKeyService = {
+                            try {
+                                startActivity(
+                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                                )
+                            } catch (_: Exception) {
+                            }
+                        },
                         placeholderEnabled = placeholderMeta,
                         onTogglePlaceholder = { enabled ->
                             placeholderMeta = enabled

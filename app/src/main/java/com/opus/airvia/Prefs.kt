@@ -370,6 +370,14 @@ object Prefs {
 
     // --- Auto-reconnect (1.3.0) ----------------------------------------------
 
+    /** "Don't ask again" for the start-up volume-button service prompt. */
+    fun keyServicePromptDismissed(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("key_service_prompt_dismissed", false)
+
+    fun saveKeyServicePromptDismissed(ctx: Context, dismissed: Boolean) {
+        prefs(ctx).edit().putBoolean("key_service_prompt_dismissed", dismissed).apply()
+    }
+
     /** Reconnect speakers whose session dropped unexpectedly while the
      *  capture pipeline is alive. Default ON. */
     fun autoReconnect(ctx: Context): Boolean =
