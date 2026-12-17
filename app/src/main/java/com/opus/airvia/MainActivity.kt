@@ -100,6 +100,8 @@ class MainActivity : ComponentActivity() {
 
     // Compose-observable UI state (written from engine/discovery callbacks).
     private var tab by mutableStateOf(0)
+    /** Settings sub-page: the connection log (developer mode only). */
+    private var showLogs by mutableStateOf(false)
     private var airplaySpeakers by mutableStateOf<List<Speaker>>(emptyList())
     private var dlnaSpeakers by mutableStateOf<List<Speaker>>(emptyList())
     private var castSpeakers by mutableStateOf<List<Speaker>>(emptyList())
@@ -220,7 +222,7 @@ class MainActivity : ComponentActivity() {
                         if (pinPromptSpeaker == null && pinText.isNotEmpty()) {
                             pinText = ""
                         }
-                        if (tab == 2) logLines = LogBus.snapshot()
+                        if (tab == 2 && showLogs) logLines = LogBus.snapshot()
                         resolvePendingAutoCast()
                         refreshProtocolPrefs()
                         delay(400)
@@ -537,32 +539,33 @@ class MainActivity : ComponentActivity() {
                 NavigationBar {
                     NavigationBarItem(
                         selected = tab == 0,
-                        onClick = { tab = 0 },
+                        onClick = { tab = 0; showLogs = false },
                         icon = { SpeakerIcon() },
                         label = { Text("Cast") },
                     )
                     NavigationBarItem(
                         selected = tab == 1,
-                        onClick = {
-                            tab = 1
-                            metaAccessGranted = NowPlaying.accessGranted(this@MainActivity)
-                        },
-                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                        onClick = { tab = 1; showLogs = false },
+                        icon = { TuneIcon() },
                         label = { Text("Tune") },
                     )
                     NavigationBarItem(
                         selected = tab == 2,
                         onClick = {
                             tab = 2
-                            logLines = LogBus.snapshot()
+                            showLogs = false
+                            metaAccessGranted = NowPlaying.accessGranted(this@MainActivity)
                         },
-                        icon = { Icon(Icons.Filled.List, contentDescription = null) },
-                        label = { Text("Log") },
+                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                        label = { Text("Settings") },
                     )
                 }
             },
         ) { inner ->
             Box(Modifier.padding(inner)) {
+                androidx.activity.compose.BackHandler(enabled = showLogs && tab == 2) {
+                    showLogs = false
+                }
                 when (tab) {
                     0 -> CastScreen(
                         castState = castState,
@@ -639,6 +642,26 @@ class MainActivity : ComponentActivity() {
                             Eq.apply(gains, preamp)
                             Prefs.saveEq(this@MainActivity, gains, preamp)
                         },
+                    )
+                    else -> if (showLogs && devMode) LogScreen(
+                        lines = logLines,
+                        onCopy = { copyLog() },
+                        onShare = { shareLog() },
+                        onClear = {
+                            LogBus.clear()
+                            logLines = emptyList()
+                        },
+                        onBack = { showLogs = false },
+                    ) else SettingsScreen(
+                        devMode = devMode,
+                        onDevMode = { on ->
+                            devMode = on
+                            Prefs.saveDevMode(this@MainActivity, on)
+                        },
+                        onOpenLogs = {
+                            logLines = LogBus.snapshot()
+                            showLogs = true
+                        },
                         nowPlaying = nowPlaying,
                         metaAccessGranted = metaAccessGranted,
                         placeholderEnabled = placeholderMeta,
@@ -691,15 +714,6 @@ class MainActivity : ComponentActivity() {
                         },
                         updateStatus = updateStatus,
                         onCheckUpdates = { maybeCheckUpdates(force = true) },
-                    )
-                    else -> LogScreen(
-                        lines = logLines,
-                        onCopy = { copyLog() },
-                        onShare = { shareLog() },
-                        onClear = {
-                            LogBus.clear()
-                            logLines = emptyList()
-                        },
                     )
                 }
             }

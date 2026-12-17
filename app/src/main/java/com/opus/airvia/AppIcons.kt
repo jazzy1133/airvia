@@ -64,3 +64,11 @@ fun CopyIcon(
 ) {
     Icon(painterResource(drawableId("ic_content_copy")), contentDescription = "Copy log", modifier = modifier, tint = tint)
 }
+
+@Composable
+fun TuneIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+) {
+    Icon(painterResource(drawableId("ic_tune")), contentDescription = null, modifier = modifier, tint = tint)
+}

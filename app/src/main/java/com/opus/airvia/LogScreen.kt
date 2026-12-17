@@ -36,6 +36,7 @@ fun LogScreen(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onClear: () -> Unit,
+    onBack: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -43,6 +44,9 @@ fun LogScreen(
             .padding(horizontal = 16.dp),
     ) {
         Spacer(Modifier.height(4.dp))
+        if (onBack != null) {
+            androidx.compose.material3.TextButton(onClick = onBack) { Text("← Settings") }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
