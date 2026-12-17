@@ -46,6 +46,14 @@ Android-to-speaker casting apps have been around for years, but:
   (foreground, background, lock screen)
 - Live diagnostics log with copy/share
 
+### User mode and Developer mode
+
+Airvia starts in a simple **user mode**: speaker names, a colored status
+(Connecting, Connected, Needs PIN, Permission needed, Couldn't connect) and one
+⋮ menu per speaker for sound and connection options. Turn on **Settings →
+Developer mode** to also see speaker addresses and protocol details, Connect by
+IP, Speaker Doctor and the connection log.
+
 ## Honest limits (Android platform rules — every caster has them)
 
 - Apps can opt out of playback capture, and DRM-protected output is never

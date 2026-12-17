@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -73,20 +74,36 @@ fun SpeakerCard(
 ) {
     val connecting = status.kind == StatusKind.CONNECTING
     var menuOpen by remember { mutableStateOf(false) }
+    // User mode: roomier card, soft gradient behind the active speaker.
+    val shape = RoundedCornerShape(if (devMode) 20.dp else 24.dp)
+    val glow = !devMode && active
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .let {
+                if (glow) it.background(
+                    Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                    ),
+                    shape,
+                ) else it
+            }
             .clickable(enabled = !active) { onCast() },
-        shape = RoundedCornerShape(20.dp),
+        shape = shape,
         colors = CardDefaults.cardColors(
-            containerColor = if (active) {
+            containerColor = if (glow) {
+                Color.Transparent
+            } else if (active) {
                 MaterialTheme.colorScheme.primaryContainer
             } else {
                 MaterialTheme.colorScheme.surfaceVariant
             },
         ),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(if (devMode) 16.dp else 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -151,15 +168,21 @@ fun SpeakerCard(
             }
             if (status.kind != StatusKind.IDLE) {
                 Spacer(Modifier.height(8.dp))
-                StatusChip(
-                    status = status,
-                    devMode = devMode,
-                    onClick = when (status.kind) {
-                        StatusKind.NEEDS_PIN -> onPairWithPin
-                        StatusKind.CONSENT_DENIED, StatusKind.FAILED -> onCast
-                        else -> null
-                    },
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusChip(
+                        status = status,
+                        devMode = devMode,
+                        onClick = when (status.kind) {
+                            StatusKind.NEEDS_PIN -> onPairWithPin
+                            StatusKind.CONSENT_DENIED, StatusKind.FAILED -> onCast
+                            else -> null
+                        },
+                    )
+                    if (!devMode && status.kind == StatusKind.CONNECTED) {
+                        Spacer(Modifier.width(10.dp))
+                        EqualizerBars()
+                    }
+                }
             }
             if (active && !connecting) {
                 Spacer(Modifier.height(8.dp))
