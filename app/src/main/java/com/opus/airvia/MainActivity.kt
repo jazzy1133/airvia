@@ -129,8 +129,9 @@ class MainActivity : ComponentActivity() {
     // HAP PIN prompt (driven by PinRequestBus from the engine thread).
     private var pinPromptSpeaker by mutableStateOf<String?>(null)
     private var devMode by mutableStateOf(false)
-    /** Bumped on every engine change so per-speaker statuses recompute. */
-    private var statusTick by mutableStateOf(0)
+    /** Per-speaker status; reassigned by the 400 ms sync, and Compose's
+     *  structural equality skips recomposition when nothing changed. */
+    private var speakerStatuses by mutableStateOf<Map<String, SpeakerStatus>>(emptyMap())
     private var pinText by mutableStateOf("")
 
     private var discovery: SpeakerDiscovery? = null
@@ -219,6 +220,7 @@ class MainActivity : ComponentActivity() {
                         syncFromEngine()
                         nowPlaying = NowPlaying.current
                         pinPromptSpeaker = PinRequestBus.pendingSpeaker
+                        speakerStatuses = computeStatuses()
                         if (pinPromptSpeaker == null && pinText.isNotEmpty()) {
                             pinText = ""
                         }
@@ -398,7 +400,6 @@ class MainActivity : ComponentActivity() {
     /** Per-speaker status for every listed speaker (merges live state,
      *  the engine's remembered last result, reconnect and PIN prompt). */
     private fun computeStatuses(): Map<String, SpeakerStatus> {
-        statusTick // observed: recompute whenever the engine changes
         return (airplaySpeakers + dlnaSpeakers + castSpeakers).associate { sp ->
             val live = when (sessionStates[sp.key]) {
                 CastEngine.State.CONNECTING -> LiveState.CONNECTING
@@ -416,7 +417,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncFromEngine() {
-        statusTick++
         castState = CastEngine.state
         castError = CastEngine.lastError
         sleepMinutes = CastEngine.sleepMinutes
@@ -426,6 +426,7 @@ class MainActivity : ComponentActivity() {
         sessionVolumes = sessions.associate { it.speaker.key to it.volumePct }
         sessionProtocols = sessions.associate { it.speaker.key to it.protocol }
         sessionMuted = sessions.associate { it.speaker.key to it.muted }
+        speakerStatuses = computeStatuses()
     }
 
     // ------------------------------------------------------------------
@@ -585,7 +586,7 @@ class MainActivity : ComponentActivity() {
                         protocolPrefs = protocolPrefs,
                         pairings = pairings,
                         devMode = devMode,
-                        statuses = computeStatuses(),
+                        statuses = speakerStatuses,
                         onForgetPairing = { sp ->
                             Prefs.forgetCredentials(this@MainActivity, sp)
                             refreshProtocolPrefs()

@@ -417,7 +417,11 @@ object CastEngine {
                 ss.state = State.ERROR
                 lastError = ss.error
                 statuses[sp.key] = SpeakerStatus(
-                    StatusResolver.classifyError(ss.error), ss.error,
+                    if (e is com.opus.airvia.ap2.Ap2Pairing.PinRequired ||
+                        e is com.opus.airvia.ap2.Ap2Pairing.WrongPin
+                    ) StatusKind.NEEDS_PIN
+                    else StatusResolver.classifyError(ss.error),
+                    ss.error,
                 )
                 LogBus.log("[engine] '${sp.name}' failed: ${ss.error}")
             }

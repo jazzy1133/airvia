@@ -31,10 +31,15 @@ object StatusResolver {
         else -> SpeakerStatus(StatusKind.IDLE)
     }
 
-    /** Pairing errors mention the PIN / code; everything else is a failure. */
+    private val pinWord = Regex("\\bpin\\b")
+
+    /** Fallback text classifier for errors that carry no pairing type:
+     *  the word "PIN" (not "mapping"/"stopping") or a rejected code means
+     *  the user can fix it with a PIN; "unavailable" never can. */
     fun classifyError(message: String?): StatusKind {
         val m = message?.lowercase() ?: return StatusKind.FAILED
-        return if ("pin" in m || "rejected that code" in m) StatusKind.NEEDS_PIN
+        if ("unavailable" in m) return StatusKind.FAILED
+        return if (pinWord.containsMatchIn(m) || "rejected that code" in m) StatusKind.NEEDS_PIN
         else StatusKind.FAILED
     }
 

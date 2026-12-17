@@ -32,6 +32,9 @@ fun main() {
         StatusResolver.classifyError("the receiver rejected that code — check it and try again") == StatusKind.NEEDS_PIN)
     check("classify refused", StatusResolver.classifyError("connection refused") == StatusKind.FAILED)
     check("classify null", StatusResolver.classifyError(null) == StatusKind.FAILED)
+    check("classify: 'mapping' is not a PIN", StatusResolver.classifyError("mapping failed while stopping") == StatusKind.FAILED)
+    check("classify: PIN unavailable is a plain failure",
+        StatusResolver.classifyError("PIN pairing is unavailable (no identity provider)") == StatusKind.FAILED)
     check("label consent", StatusResolver.userLabel(StatusKind.CONSENT_DENIED) == "Permission needed")
     check("label failed", StatusResolver.userLabel(StatusKind.FAILED) == "Couldn't connect")
     check("label idle empty", StatusResolver.userLabel(StatusKind.IDLE) == "")
