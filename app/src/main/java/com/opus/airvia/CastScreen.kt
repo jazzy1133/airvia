@@ -84,6 +84,9 @@ fun CastScreen(
     sleepMinutes: Int,
     onSleepTimer: (Int) -> Unit,
     lastSpeaker: Speaker?,
+    devMode: Boolean = false,
+    statuses: Map<String, SpeakerStatus> = emptyMap(),
+    onForgetPairing: (Speaker) -> Unit = {},
 ) {
     LazyColumn(
         modifier = Modifier
@@ -100,7 +103,9 @@ fun CastScreen(
                     state = castState,
                     activeSpeakers = activeSpeakers,
                     protocols = sessionProtocols,
-                    error = castError,
+                    error = if (devMode) castError else castError?.let {
+                        StatusResolver.userHint(StatusKind.FAILED)
+                    },
                     onStopAll = onStopAll,
                     onDismissError = onStopAll,
                     sleepMinutes = sleepMinutes,
@@ -141,27 +146,29 @@ fun CastScreen(
                 val sState = sessionStates[sp.key]
                 SpeakerCard(
                     speaker = sp,
+                    status = statuses[sp.key] ?: SpeakerStatus(StatusKind.IDLE),
                     active = sState == CastEngine.State.STREAMING ||
                         sState == CastEngine.State.CONNECTING,
-                    connecting = sState == CastEngine.State.CONNECTING,
+                    devMode = devMode,
                     volumePct = sessionVolumes[sp.key] ?: 100,
                     protocol = sessionProtocols[sp.key],
-                    onCast = { onCast(sp) },
-                    onPairWithPin = { onPairWithPin(sp) },
                     protocolPref = protocolPrefs[sp.key] ?: ProtocolPref.AUTO,
                     hasPairing = pairings[sp.key] ?: false,
-                    onProtocolPref = { onProtocolPref(sp, it) },
-                    onSpeakerOptions = { onSpeakerOptions(sp) },
-                    onDoctor = { onDoctor(sp) },
+                    muted = mutedSpeakers[sp.key] ?: false,
+                    onCast = { onCast(sp) },
                     onStop = { onStopSpeaker(sp) },
                     onVolume = { onVolumeSpeaker(sp, it) },
-                    muted = mutedSpeakers[sp.key] ?: false,
                     onMute = { onMuteSpeaker(sp) },
+                    onSpeakerOptions = { onSpeakerOptions(sp) },
+                    onPairWithPin = { onPairWithPin(sp) },
+                    onProtocolPref = { onProtocolPref(sp, it) },
+                    onForgetPairing = { onForgetPairing(sp) },
+                    onDoctor = { onDoctor(sp) },
                 )
             }
         }
 
-        item {
+        if (devMode) item {
             IpConnectCard(
                 hostInput = hostInput,
                 portInput = portInput,
@@ -178,11 +185,16 @@ fun CastScreen(
 
         item {
             Text(
-                "Android only lets apps capture audio that allows it — some apps " +
-                    "and DRM content stay silent (a platform rule every caster has). " +
-                    "AirPlay adds a second or so of delay: made for music and " +
-                    "podcasts, not lip-sync video. Multi-speaker playback is " +
-                    "near-synchronized, not sample-exact.",
+                if (devMode) {
+                    "Android only lets apps capture audio that allows it — some apps " +
+                        "and DRM content stay silent (a platform rule every caster has). " +
+                        "AirPlay adds a second or so of delay: made for music and " +
+                        "podcasts, not lip-sync video. Multi-speaker playback is " +
+                        "near-synchronized, not sample-exact."
+                } else {
+                    "Some apps and protected content can't be shared and will stay " +
+                        "silent. Best for music and podcasts, not video."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -309,7 +321,7 @@ private fun NowCastingCard(
 
 /** Three little bars dancing while audio streams. */
 @Composable
-private fun EqualizerBars() {
+internal fun EqualizerBars() {
     val transition = rememberInfiniteTransition(label = "eq")
     Row(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -334,254 +346,6 @@ private fun EqualizerBars() {
                     .background(MaterialTheme.colorScheme.primary),
             )
         }
-    }
-}
-
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-private fun SpeakerCard(
-    speaker: Speaker,
-    active: Boolean,
-    connecting: Boolean,
-    volumePct: Int,
-    protocol: String?,
-    onCast: () -> Unit,
-    onPairWithPin: () -> Unit,
-    protocolPref: ProtocolPref = ProtocolPref.AUTO,
-    hasPairing: Boolean = false,
-    onProtocolPref: (ProtocolPref) -> Unit = {},
-    onSpeakerOptions: () -> Unit = {},
-    onDoctor: () -> Unit = {},
-    onStop: () -> Unit,
-    onVolume: (Int) -> Unit,
-    muted: Boolean = false,
-    onMute: () -> Unit = {},
-) {
-    var menuOpen by remember { mutableStateOf(false) }
-    Box(modifier = Modifier.fillMaxWidth()) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = { if (!active) onCast() },
-                // Long-press opens the speaker menu: PIN pairing (the
-                // way in on receivers that demand a code, and on ones
-                // that connect silently but never play — Mac), the
-                // connection protocol, sound options, Speaker Doctor.
-                onLongClick = { menuOpen = true },
-            ),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (active) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            },
-        ),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (active) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surface,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SpeakerIcon(
-                        tint = if (active) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        speaker.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        when (speaker.kind) {
-                            SpeakerKind.AIRPLAY -> "${speaker.host}:${speaker.port}"
-                            SpeakerKind.DLNA -> "DLNA / Sonos"
-                            SpeakerKind.CHROMECAST -> "Chromecast"
-                        } + when {
-                            // While active this is the protocol the
-                            // live session actually streams with.
-                            active && !protocol.isNullOrEmpty() -> " · $protocol"
-                            // Idle honesty (1.3.1): a saved PIN pairing
-                            // exists for this receiver.
-                            !active && speaker.kind == SpeakerKind.AIRPLAY &&
-                                hasPairing -> " · Paired"
-                            else -> ""
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!active) {
-                        Text(
-                            "Long-press for pairing, connection & sound options",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                when {
-                    connecting -> CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp,
-                    )
-                    active -> TextButton(onClick = onStop) { Text("Stop") }
-                    else -> Button(onClick = onCast) {
-                        Icon(
-                            Icons.Filled.PlayArrow, contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Cast")
-                    }
-                }
-            }
-            if (active && !connecting) {
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    VolumeDownIcon()
-                    // Local drag state (1.3.1): while the finger is
-                    // down the slider renders the FINGER's value, not
-                    // the engine-polled one — binding straight to the
-                    // polled value made the thumb fight the drag in
-                    // polling steps ("sluggish/intermittent"). Moves
-                    // still forward to the engine immediately (it and
-                    // the sessions coalesce sends); the finish commits
-                    // the final value, then external changes (keys,
-                    // notification) own the thumb again. Horizontal
-                    // padding keeps the whole thumb inside the gesture
-                    // bounds at 0 %/100 % so the ends are grabbable,
-                    // and the 48 dp strip is a human-sized touch area.
-                    var dragVolume by remember(speaker.key) {
-                        mutableStateOf<Float?>(null)
-                    }
-                    Slider(
-                        value = dragVolume ?: volumePct.toFloat(),
-                        onValueChange = { v ->
-                            dragVolume = v
-                            onVolume(v.toInt())
-                        },
-                        onValueChangeFinished = {
-                            dragVolume?.let { onVolume(it.toInt()) }
-                            dragVolume = null
-                        },
-                        valueRange = 0f..100f,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .padding(horizontal = 10.dp),
-                    )
-                    VolumeUpIcon()
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "$volumePct%",
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.width(44.dp),
-                    )
-                    // One-tap mute (1.3.2): silences this speaker
-                    // only; the track keeps playing. The % readout
-                    // already shows the sent level (0% while muted).
-                    TextButton(onClick = onMute) {
-                        Text(if (muted) "Unmute" else "Mute")
-                    }
-                }
-            }
-        }
-    }
-    DropdownMenu(
-        expanded = menuOpen,
-        onDismissRequest = { menuOpen = false },
-    ) {
-        if (speaker.kind == SpeakerKind.AIRPLAY) {
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        if (hasPairing) "Pair with PIN ✓ (saved)" else "Pair with PIN",
-                    )
-                },
-                onClick = {
-                    menuOpen = false
-                    onPairWithPin()
-                },
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        "Connection: " + when (protocolPref) {
-                            ProtocolPref.AUTO -> "Auto"
-                            ProtocolPref.AP2 -> "AirPlay 2 first"
-                            ProtocolPref.RAOP -> "AirPlay 1 first"
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                onClick = {},
-                enabled = false,
-            )
-            for (pref in ProtocolPref.values()) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            (if (pref == protocolPref) "✓ " else "    ") +
-                                when (pref) {
-                                    ProtocolPref.AUTO -> "Auto (recommended)"
-                                    ProtocolPref.AP2 -> "AirPlay 2 first"
-                                    ProtocolPref.RAOP -> "AirPlay 1 first"
-                                },
-                        )
-                    },
-                    onClick = {
-                        menuOpen = false
-                        onProtocolPref(pref)
-                    },
-                )
-            }
-            if (hasPairing) {
-                // Pairing precedence, stated where the choice is made
-                // (1.3.1): Auto verifies first; an explicit choice
-                // wins, with the pairing as the AirPlay 2 fallback.
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            if (protocolPref == ProtocolPref.AUTO) {
-                                "PIN pairing saved — Auto uses AirPlay 2 (verified) first"
-                            } else {
-                                "Your choice connects first; the saved pairing is the AirPlay 2 fallback"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    onClick = {},
-                    enabled = false,
-                )
-            }
-        }
-        DropdownMenuItem(
-            text = { Text("Speaker options (EQ, delay, max volume)") },
-            onClick = {
-                menuOpen = false
-                onSpeakerOptions()
-            },
-        )
-        if (speaker.kind == SpeakerKind.AIRPLAY) {
-            DropdownMenuItem(
-                text = { Text("Speaker Doctor") },
-                onClick = {
-                    menuOpen = false
-                    onDoctor()
-                },
-            )
-        }
-    }
     }
 }
 

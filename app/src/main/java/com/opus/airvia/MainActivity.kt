@@ -126,6 +126,9 @@ class MainActivity : ComponentActivity() {
 
     // HAP PIN prompt (driven by PinRequestBus from the engine thread).
     private var pinPromptSpeaker by mutableStateOf<String?>(null)
+    private var devMode by mutableStateOf(false)
+    /** Bumped on every engine change so per-speaker statuses recompute. */
+    private var statusTick by mutableStateOf(0)
     private var pinText by mutableStateOf("")
 
     private var discovery: SpeakerDiscovery? = null
@@ -154,6 +157,10 @@ class MainActivity : ComponentActivity() {
             requestCaptureConsent()
         } else {
             LogBus.log("[ui] microphone permission denied — needed by Android for audio capture")
+            pendingSpeaker?.let {
+                CastEngine.setStatus(it, SpeakerStatus(StatusKind.CONSENT_DENIED, "microphone permission denied"))
+            }
+            pendingSpeaker = null
         }
     }
 
@@ -166,6 +173,9 @@ class MainActivity : ComponentActivity() {
             startForegroundService(CastService.startIntent(this, result.resultCode, data, sp))
         } else {
             LogBus.log("[ui] capture consent denied — cannot cast without it")
+            sp?.let {
+                CastEngine.setStatus(it, SpeakerStatus(StatusKind.CONSENT_DENIED, "capture consent denied"))
+            }
         }
         pendingSpeaker = null
     }
@@ -183,6 +193,7 @@ class MainActivity : ComponentActivity() {
         themeMode = themeModeOf(this)
         hiRes = Prefs.hiRes48k(this)
         autoReconnect = Prefs.autoReconnect(this)
+        devMode = Prefs.devMode(this)
         handleAutoCastIntent(intent)
         showSplash = !splashShownThisProcess
         CastEngine.addListener(engineListener)
@@ -382,7 +393,28 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    /** Per-speaker status for every listed speaker (merges live state,
+     *  the engine's remembered last result, reconnect and PIN prompt). */
+    private fun computeStatuses(): Map<String, SpeakerStatus> {
+        statusTick // observed: recompute whenever the engine changes
+        return (airplaySpeakers + dlnaSpeakers + castSpeakers).associate { sp ->
+            val live = when (sessionStates[sp.key]) {
+                CastEngine.State.CONNECTING -> LiveState.CONNECTING
+                CastEngine.State.STREAMING -> LiveState.STREAMING
+                CastEngine.State.ERROR -> LiveState.ERROR
+                else -> LiveState.NONE
+            }
+            sp.key to StatusResolver.resolve(
+                live = live,
+                sticky = CastEngine.lastStatusFor(sp),
+                reconnecting = CastEngine.isReconnecting(sp),
+                pinPrompt = pinPromptSpeaker == sp.name,
+            )
+        }
+    }
+
     private fun syncFromEngine() {
+        statusTick++
         castState = CastEngine.state
         castError = CastEngine.lastError
         sleepMinutes = CastEngine.sleepMinutes
@@ -549,6 +581,12 @@ class MainActivity : ComponentActivity() {
                         onPairWithPin = { sp -> pairWithPin(sp) },
                         protocolPrefs = protocolPrefs,
                         pairings = pairings,
+                        devMode = devMode,
+                        statuses = computeStatuses(),
+                        onForgetPairing = { sp ->
+                            Prefs.forgetCredentials(this@MainActivity, sp)
+                            refreshProtocolPrefs()
+                        },
                         onProtocolPref = { sp, pref ->
                             Prefs.saveProtocolPref(this@MainActivity, sp, pref)
                             refreshProtocolPrefs()
@@ -901,6 +939,7 @@ class MainActivity : ComponentActivity() {
 
     private fun beginCast(sp: Speaker) {
         if (CastEngine.sessionFor(sp) != null) return
+        CastEngine.clearStatus(sp)
         if (CastEngine.hasLiveSource) {
             try {
                 startService(CastService.startIntent(this, 0, null, sp))
