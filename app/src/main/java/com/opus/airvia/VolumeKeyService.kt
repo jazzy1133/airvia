@@ -53,6 +53,7 @@ class VolumeKeyService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        connected = true
         overlay = VolumeBarOverlay(this)
         VolumeKeys.providerListener = { onProviderCalled() }
         LogBus.log("[volume] key fallback service connected")
@@ -203,7 +204,13 @@ class VolumeKeyService : AccessibilityService() {
             .also { it.show() }
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        connected = false
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        connected = false
         main.removeCallbacks(check)
         stopRepeat()
         VolumeKeys.providerListener = null
@@ -215,6 +222,16 @@ class VolumeKeyService : AccessibilityService() {
     }
 
     companion object {
+        /**
+         * True only while the system has this service bound. Settings can
+         * list it as enabled after the OS killed the process (HyperOS does
+         * this) and then never rebinds it, so [isEnabled] alone misleads.
+         * Process death resets this to false.
+         */
+        @Volatile
+        var connected = false
+            private set
+
         /** Fallback step; matches the media-session path in [VolumeKeys]. */
         private const val STEP_PCT = 5
 
@@ -244,6 +261,35 @@ class VolumeKeyService : AccessibilityService() {
                 ctx.startActivity(list)
             } catch (_: Exception) {
             }
+        }
+
+        /**
+         * Ask the user to exempt Airvia from battery optimisation, the
+         * usual cure for the OS killing the background process.
+         */
+        fun requestBatteryExemption(ctx: Context) {
+            val req = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                android.net.Uri.parse("package:${ctx.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                ctx.startActivity(req)
+            } catch (_: Exception) {
+                try {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        fun isBatteryExempt(ctx: Context): Boolean = try {
+            (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                .isIgnoringBatteryOptimizations(ctx.packageName)
+        } catch (_: Exception) {
+            true
         }
 
         /** True when the user has enabled this service in Settings. */
