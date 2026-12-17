@@ -70,6 +70,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val REQ_NOTIF = 43
 
+        /** How long the scan spinner shows after open/rescan. */
+        private const val SCAN_WINDOW_MS = 8_000L
+
         /** Intent extra (String): speaker name/IP to auto-cast to —
          *  set by the Tasker/MacroDroid receiver (1.3.0). */
         const val EXTRA_AUTO_CAST = "com.opus.airvia.AUTO_CAST"
@@ -145,8 +148,18 @@ class MainActivity : ComponentActivity() {
      * behave like a warm one (issue #5).
      */
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    /** The spinner shows for a short window after a (re)scan, not forever:
+     *  discovery keeps listening in the background regardless. */
+    private val scanWindowEnd = Runnable { scanning = false }
+
+    private fun beginScanWindow() {
+        scanning = true
+        mainHandler.removeCallbacks(scanWindowEnd)
+        mainHandler.postDelayed(scanWindowEnd, SCAN_WINDOW_MS)
+    }
+
     private val zeroResultsRecheck = Runnable {
-        if (scanning && airplaySpeakers.isEmpty()) {
+        if (airplaySpeakers.isEmpty()) {
             LogBus.log("[ui] no speakers found yet — re-browsing")
             discovery?.restartBrowse()
         }
@@ -376,7 +389,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        scanning = true
+        beginScanWindow()
         lastSpeaker = Prefs.lastSpeaker(this)
         metaAccessGranted = NowPlaying.accessGranted(this)
         discovery?.start()
@@ -388,6 +401,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         scanning = false
+        mainHandler.removeCallbacks(scanWindowEnd)
         mainHandler.removeCallbacks(zeroResultsRecheck)
         discovery?.stop()
         super.onPause()
@@ -621,6 +635,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onStopAll = { stopCasting() },
                         onRescan = {
+                            beginScanWindow()
                             discovery?.stop()
                             discovery?.start()
                             runDlnaScan()
