@@ -241,6 +241,26 @@ object CastEngine {
     fun sessionFor(sp: Speaker): SpeakerSession? =
         synchronized(sessionsLock) { sessions[sp.key] }
 
+    // --- per-speaker last result (user/dev mode UI) -----------------------
+    // A failed session is removed from [sessions]; this keeps WHY it failed
+    // so the speaker card can still show it. Cleared on the next attempt
+    // and on any user stop. In-memory only.
+    private val statuses =
+        java.util.concurrent.ConcurrentHashMap<String, SpeakerStatus>()
+
+    fun lastStatusFor(sp: Speaker): SpeakerStatus? = statuses[sp.key]
+
+    fun setStatus(sp: Speaker, status: SpeakerStatus) {
+        statuses[sp.key] = status
+        notifyChanged()
+    }
+
+    fun clearStatus(sp: Speaker) {
+        if (statuses.remove(sp.key) != null) notifyChanged()
+    }
+
+    fun isReconnecting(sp: Speaker): Boolean = reconnects.containsKey(sp.key)
+
     fun addListener(l: (State) -> Unit) {
         listeners.add(l)
     }
@@ -347,6 +367,7 @@ object CastEngine {
             if (sessions.containsKey(sp.key)) return
             sessions[sp.key] = ss
         }
+        statuses.remove(sp.key)
         lastError = null
         // First connect to a speaker with no remembered volume: start
         // safe (issue #6) — never blast a new speaker at 100%. Known
@@ -395,6 +416,9 @@ object CastEngine {
                 ss.error = e.message ?: e.javaClass.simpleName
                 ss.state = State.ERROR
                 lastError = ss.error
+                statuses[sp.key] = SpeakerStatus(
+                    StatusResolver.classifyError(ss.error), ss.error,
+                )
                 LogBus.log("[engine] '${sp.name}' failed: ${ss.error}")
             }
         } finally {
@@ -422,6 +446,7 @@ object CastEngine {
     /** Stop one speaker's session (no-op when not casting to it). */
     fun stopSpeaker(sp: Speaker) {
         reconnects.remove(sp.key)
+        statuses.remove(sp.key)
         val ss = synchronized(sessionsLock) { sessions[sp.key] } ?: return
         ss.stopRequested = true
         try {
@@ -429,12 +454,14 @@ object CastEngine {
         } catch (_: Exception) {
         }
         synchronized(sessionsLock) { sessions.remove(sp.key) }
+        statuses.remove(sp.key) // after stopRequested: no late failure chip
         notifyChanged()
     }
 
     /** Stop every session. */
     fun stopAll() {
         reconnects.clear()
+        statuses.clear()
         sleepMinutes = 0
         sleepDeadlineMs = 0
         val all = snapshot()
