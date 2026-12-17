@@ -245,6 +245,17 @@ object Prefs {
         prefs(ctx).edit().putBoolean("auto_reconnect", enabled).apply()
     }
 
+    // --- Developer mode (user/dev UI split) -----------------------------------
+
+    /** Developer mode shows IPs, protocol detail, Connect-by-IP, Speaker
+     *  Doctor and the log. Default off: the simple user UI. */
+    fun devMode(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("dev_mode", false)
+
+    fun saveDevMode(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("dev_mode", on).apply()
+    }
+
     // --- Per-speaker profiles (1.3.0) -----------------------------------------
 
     fun profileFor(ctx: Context, sp: Speaker): SpeakerProfile =

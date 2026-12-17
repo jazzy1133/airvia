@@ -85,6 +85,35 @@ private val GlassScheme = darkColorScheme(
     onErrorContainer = Color(0xFFFFDAD4),
 )
 
+/** Semantic status colors Material3 has no slot for (green / amber). */
+@androidx.compose.runtime.Immutable
+data class StatusColors(
+    val success: Color,
+    val onSuccess: Color,
+    val successContainer: Color,
+    val warning: Color,
+    val onWarning: Color,
+    val warningContainer: Color,
+)
+
+private val LightStatusColors = StatusColors(
+    success = Color(0xFF15803D), onSuccess = Color(0xFFFFFFFF),
+    successContainer = Color(0xFFDCFCE7),
+    warning = Color(0xFFB45309), onWarning = Color(0xFFFFFFFF),
+    warningContainer = Color(0xFFFEF3C7),
+)
+
+private val DarkStatusColors = StatusColors(
+    success = Color(0xFF4ADE80), onSuccess = Color(0xFF052E16),
+    successContainer = Color(0xFF143523),
+    warning = Color(0xFFFBBF24), onWarning = Color(0xFF3B2A00),
+    warningContainer = Color(0xFF3A2E10),
+)
+
+val LocalStatusColors = androidx.compose.runtime.staticCompositionLocalOf {
+    LightStatusColors
+}
+
 @Composable
 fun AirviaTheme(
     mode: ThemeMode = ThemeMode.SYSTEM,
@@ -114,7 +143,16 @@ fun AirviaTheme(
             else -> LightScheme
         }
     }
-    MaterialTheme(colorScheme = scheme, content = content)
+    val dark = when (mode) {
+        ThemeMode.GLASS, ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> systemDark
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalStatusColors provides if (dark) DarkStatusColors else LightStatusColors,
+    ) {
+        MaterialTheme(colorScheme = scheme, content = content)
+    }
 }
 
 /**
