@@ -633,8 +633,6 @@ class MainActivity : ComponentActivity() {
                             CastEngine.setMuted(sp, !CastEngine.isMuted(sp))
                             syncFromEngine()
                         },
-                        sleepMinutes = sleepMinutes,
-                        onSleepTimer = { CastEngine.setSleepTimer(it) },
                         lastSpeaker = lastSpeaker,
                     )
                     1 -> TuneScreen(
@@ -662,6 +660,9 @@ class MainActivity : ComponentActivity() {
                             devMode = on
                             Prefs.saveDevMode(this@MainActivity, on)
                         },
+                        sleepMinutes = sleepMinutes,
+                        onSleepTimer = { CastEngine.setSleepTimer(it) },
+                        castActive = castState != CastEngine.State.IDLE,
                         onOpenLogs = {
                             logLines = LogBus.snapshot()
                             showLogs = true

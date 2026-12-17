@@ -48,6 +48,9 @@ fun SettingsScreen(
     devMode: Boolean,
     onDevMode: (Boolean) -> Unit,
     onOpenLogs: () -> Unit,
+    sleepMinutes: Int,
+    onSleepTimer: (Int) -> Unit,
+    castActive: Boolean,
     nowPlaying: NowPlayingInfo?,
     metaAccessGranted: Boolean,
     onGrantMetaAccess: () -> Unit,
@@ -460,6 +463,51 @@ fun SettingsScreen(
             }
         }
 
+
+        // --- Sleep timer (moved from the Cast tab) -----------------------
+        item {
+            Text(
+                "Sleep timer",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (m in listOf(0, 15, 30, 60)) {
+                            androidx.compose.material3.FilterChip(
+                                selected = sleepMinutes == m,
+                                enabled = castActive,
+                                onClick = { onSleepTimer(m) },
+                                label = { Text(if (m == 0) "Off" else "$m min") },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        (if (castActive) {
+                            "Stops casting after the chosen time. "
+                        } else {
+                            "Start casting to set a sleep timer. "
+                        }) + "Casting also stops itself after 5 silent minutes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
 
         // --- Developer mode -------------------------------------------
         item {

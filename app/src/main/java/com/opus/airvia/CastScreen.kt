@@ -81,8 +81,6 @@ fun CastScreen(
     onRescan: () -> Unit,
     onVolumeSpeaker: (Speaker, Int) -> Unit,
     onMuteSpeaker: (Speaker) -> Unit = {},
-    sleepMinutes: Int,
-    onSleepTimer: (Int) -> Unit,
     lastSpeaker: Speaker?,
     devMode: Boolean = false,
     audible: Boolean = true,
@@ -109,8 +107,6 @@ fun CastScreen(
                     },
                     onStopAll = onStopAll,
                     onDismissError = onStopAll,
-                    sleepMinutes = sleepMinutes,
-                    onSleepTimer = onSleepTimer,
                     audible = audible,
                 )
             }
@@ -215,8 +211,6 @@ private fun NowCastingCard(
     error: String?,
     onStopAll: () -> Unit,
     onDismissError: () -> Unit,
-    sleepMinutes: Int,
-    onSleepTimer: (Int) -> Unit,
     audible: Boolean,
 ) {
     val isError = state == CastEngine.State.ERROR
@@ -292,29 +286,6 @@ private fun NowCastingCard(
                     "Each speaker has its own volume — use its card below. " +
                         "While casting, the phone's side buttons step every " +
                         "speaker together, even from the lock screen.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        "Sleep",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    for (m in listOf(0, 15, 30, 60)) {
-                        androidx.compose.material3.FilterChip(
-                            selected = sleepMinutes == m,
-                            onClick = { onSleepTimer(m) },
-                            label = { Text(if (m == 0) "Off" else "$m min") },
-                        )
-                    }
-                }
-                Text(
-                    "Casting also stops itself after 5 silent minutes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
