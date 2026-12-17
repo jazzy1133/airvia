@@ -37,16 +37,18 @@ fun SpeakerIcon(
 fun VolumeDownIcon(
     modifier: Modifier = Modifier,
     tint: Color = LocalContentColor.current,
+    contentDescription: String? = "Volume down",
 ) {
-    Icon(painterResource(drawableId("ic_volume_down")), contentDescription = "Volume down", modifier = modifier, tint = tint)
+    Icon(painterResource(drawableId("ic_volume_down")), contentDescription = contentDescription, modifier = modifier, tint = tint)
 }
 
 @Composable
 fun VolumeUpIcon(
     modifier: Modifier = Modifier,
     tint: Color = LocalContentColor.current,
+    contentDescription: String? = "Volume up",
 ) {
-    Icon(painterResource(drawableId("ic_volume_up")), contentDescription = "Volume up", modifier = modifier, tint = tint)
+    Icon(painterResource(drawableId("ic_volume_up")), contentDescription = contentDescription, modifier = modifier, tint = tint)
 }
 
 @Composable

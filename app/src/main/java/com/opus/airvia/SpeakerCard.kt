@@ -28,21 +28,27 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -74,11 +80,22 @@ fun SpeakerCard(
     onDoctor: () -> Unit,
 ) {
     val connecting = status.kind == StatusKind.CONNECTING
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
     // User mode: roomier card, soft gradient behind the active speaker.
     val shape = RoundedCornerShape(if (devMode) 20.dp else 24.dp)
     val glow = !devMode && active
+    val container = if (glow) {
+        Color.Transparent
+    } else if (active) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    // Card(onClick) gives proper button semantics, ripple and a11y action;
+    // disabled colors match so the active card doesn't look dimmed.
     Card(
+        onClick = onCast,
+        enabled = !active,
         modifier = Modifier
             .fillMaxWidth()
             .let {
@@ -91,48 +108,46 @@ fun SpeakerCard(
                     ),
                     shape,
                 ) else it
-            }
-            .clickable(enabled = !active) { onCast() },
+            },
         shape = shape,
         colors = CardDefaults.cardColors(
-            containerColor = if (glow) {
-                Color.Transparent
-            } else if (active) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            },
+            containerColor = container,
+            disabledContainerColor = container,
+            disabledContentColor = MaterialTheme.colorScheme.onSurface,
         ),
     ) {
         Column(Modifier.padding(if (devMode) 16.dp else 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (active) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surface,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SpeakerIcon(
-                        tint = if (active) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                // No speaker glyph on idle cards; the live speaker shows
+                // the jumping bars here (resting when the audio is silent).
+                if (status.kind == StatusKind.CONNECTED) {
+                    Box(Modifier.width(32.dp), contentAlignment = Alignment.Center) {
+                        EqualizerBars(animate = audible)
+                    }
+                    Spacer(Modifier.width(14.dp))
                 }
-                Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         speaker.name,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
                     )
-                    Text(
-                        subtitle(speaker, devMode, active, protocol, hasPairing),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (!devMode && status.kind == StatusKind.CONNECTED) {
+                        // ✓ AirPlay 2: connection state and live protocol in one pill.
+                        Spacer(Modifier.height(4.dp))
+                        StatusChip(
+                            status = status,
+                            devMode = false,
+                            label = protocol?.takeIf { it.isNotEmpty() },
+                        )
+                    }
+                    subtitle(speaker, devMode, active, protocol, hasPairing)?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 when {
                     connecting -> CircularProgressIndicator(
@@ -150,7 +165,7 @@ fun SpeakerCard(
                 }
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Speaker menu")
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Options for ${speaker.name}")
                     }
                     SpeakerMenu(
                         expanded = menuOpen,
@@ -167,28 +182,34 @@ fun SpeakerCard(
                     )
                 }
             }
-            if (status.kind != StatusKind.IDLE) {
+            // "Connected" is implied by the bars, Stop and the slider; the
+            // chip is only for transient and problem states.
+            if (status.kind != StatusKind.IDLE && status.kind != StatusKind.CONNECTED) {
                 Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusChip(
-                        status = status,
-                        devMode = devMode,
-                        onClick = when (status.kind) {
-                            StatusKind.NEEDS_PIN -> onPairWithPin
-                            StatusKind.CONSENT_DENIED, StatusKind.FAILED -> onCast
-                            else -> null
-                        },
-                    )
-                    if (!devMode && status.kind == StatusKind.CONNECTED) {
-                        Spacer(Modifier.width(10.dp))
-                        EqualizerBars(animate = audible)
-                    }
-                }
+                StatusChip(
+                    status = status,
+                    devMode = devMode,
+                    onClick = when (status.kind) {
+                        StatusKind.NEEDS_PIN -> onPairWithPin
+                        StatusKind.CONSENT_DENIED, StatusKind.FAILED -> onCast
+                        else -> null
+                    },
+                )
             }
             if (active && !connecting) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    VolumeDownIcon()
+                    // Tap the left (quiet) speaker to mute / unmute this
+                    // speaker only; the track keeps playing. Muted = red.
+                    // 48 dp minimum touch target (Material guideline).
+                    IconButton(onClick = onMute, modifier = Modifier.size(48.dp)) {
+                        VolumeDownIcon(
+                            contentDescription =
+                                if (muted) "Unmute ${speaker.name}" else "Mute ${speaker.name}",
+                            tint = if (muted) MaterialTheme.colorScheme.error
+                            else LocalContentColor.current,
+                        )
+                    }
                     // Local drag state (1.3.1): while the finger is down the
                     // slider renders the FINGER's value, not the engine-polled
                     // one; the finish commits, then external changes (keys,
@@ -210,19 +231,18 @@ fun SpeakerCard(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = 10.dp)
+                            .semantics { contentDescription = "Volume for ${speaker.name}" },
                     )
-                    VolumeUpIcon()
+                    VolumeUpIcon(contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "$volumePct%",
+                        if (muted) "Muted" else "$volumePct%",
                         style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.width(44.dp),
+                        color = if (muted) MaterialTheme.colorScheme.error
+                        else Color.Unspecified,
+                        modifier = Modifier.width(52.dp),
                     )
-                    // One-tap mute (1.3.2): silences this speaker only.
-                    TextButton(onClick = onMute) {
-                        Text(if (muted) "Unmute" else "Mute")
-                    }
                 }
             }
         }
@@ -235,13 +255,15 @@ private fun subtitle(
     active: Boolean,
     protocol: String?,
     hasPairing: Boolean,
-): String {
+): String? {
     val kind = when (speaker.kind) {
         SpeakerKind.AIRPLAY -> if (devMode) "${speaker.host}:${speaker.port}" else "AirPlay"
         SpeakerKind.DLNA -> "DLNA / Sonos"
         SpeakerKind.CHROMECAST -> "Chromecast"
     }
-    if (!devMode) return kind
+    // User mode: the live protocol is shown in the status pill while
+    // connected; there is nothing to say on idle cards.
+    if (!devMode) return null
     return kind + when {
         active && !protocol.isNullOrEmpty() -> " · $protocol"
         !active && speaker.kind == SpeakerKind.AIRPLAY && hasPairing -> " · Paired"
@@ -251,7 +273,12 @@ private fun subtitle(
 
 /** Colored, icon-led status pill (never color alone). */
 @Composable
-fun StatusChip(status: SpeakerStatus, devMode: Boolean, onClick: (() -> Unit)? = null) {
+fun StatusChip(
+    status: SpeakerStatus,
+    devMode: Boolean,
+    onClick: (() -> Unit)? = null,
+    label: String? = null,
+) {
     val sc = LocalStatusColors.current
     val cs = MaterialTheme.colorScheme
     val (container, content) = when (status.kind) {
@@ -273,9 +300,12 @@ fun StatusChip(status: SpeakerStatus, devMode: Boolean, onClick: (() -> Unit)? =
     Column {
         Row(
             modifier = Modifier
+                .let { if (onClick != null) it.minimumInteractiveComponentSize() else it }
                 .clip(RoundedCornerShape(50))
                 .background(container)
-                .let { if (onClick != null) it.clickable { onClick() } else it }
+                .let {
+                    if (onClick != null) it.clickable(role = Role.Button) { onClick() } else it
+                }
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -288,7 +318,7 @@ fun StatusChip(status: SpeakerStatus, devMode: Boolean, onClick: (() -> Unit)? =
             }
             Spacer(Modifier.width(6.dp))
             Text(
-                StatusResolver.userLabel(status.kind),
+                label ?: StatusResolver.userLabel(status.kind),
                 style = MaterialTheme.typography.labelMedium,
                 color = content,
             )

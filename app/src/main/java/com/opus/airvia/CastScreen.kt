@@ -7,6 +7,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
@@ -49,7 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 
@@ -86,6 +90,7 @@ fun CastScreen(
     audible: Boolean = true,
     statuses: Map<String, SpeakerStatus> = emptyMap(),
     onForgetPairing: (Speaker) -> Unit = {},
+    nowPlaying: NowPlayingInfo? = null,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -99,6 +104,7 @@ fun CastScreen(
         if (castState != CastEngine.State.IDLE) {
             item {
                 NowCastingCard(
+                    nowPlaying = nowPlaying,
                     state = castState,
                     activeSpeakers = activeSpeakers,
                     protocols = sessionProtocols,
@@ -125,7 +131,9 @@ fun CastScreen(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { heading() },
                 )
                 if (scanning) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -203,8 +211,12 @@ fun CastScreen(
 }
 
 @Composable
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+)
 private fun NowCastingCard(
+    nowPlaying: NowPlayingInfo?,
     state: CastEngine.State,
     activeSpeakers: List<Speaker>,
     protocols: Map<String, String>,
@@ -214,6 +226,12 @@ private fun NowCastingCard(
     audible: Boolean,
 ) {
     val isError = state == CastEngine.State.ERROR
+    // Text on the tinted card must use its matching "on" color (contrast).
+    val onCard = if (isError) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -236,6 +254,11 @@ private fun NowCastingCard(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
+                    // Current track replaces "Casting all audio"; a long
+                    // title scrolls (marquee) so it can be read in full.
+                    val track = nowPlaying?.takeIf { it.title.isNotBlank() }?.let {
+                        if (it.artist.isBlank()) it.title else "${it.title} — ${it.artist}"
+                    }
                     Text(
                         when (state) {
                             CastEngine.State.CONNECTING -> "Connecting…"
@@ -243,13 +266,16 @@ private fun NowCastingCard(
                                 if (activeSpeakers.size > 1) {
                                     "Casting to ${activeSpeakers.size} speakers"
                                 } else {
-                                    "Casting all audio"
+                                    track ?: "Casting all audio"
                                 }
                             CastEngine.State.ERROR -> "Couldn't cast"
                             CastEngine.State.IDLE -> ""
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
                     )
                     Text(
                         activeSpeakers.joinToString("  ·  ") { sp ->
@@ -257,7 +283,7 @@ private fun NowCastingCard(
                             if (proto.isNullOrEmpty()) sp.name else "${sp.name} ($proto)"
                         }.ifEmpty { error ?: "" },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = onCard,
                     )
                 }
                 Button(
@@ -287,7 +313,7 @@ private fun NowCastingCard(
                         "While casting, the phone's side buttons step every " +
                         "speaker together, even from the lock screen.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = onCard,
                 )
             }
         }
@@ -452,6 +478,10 @@ private fun IpConnectCard(
                     label = { Text("Speaker IP") },
                     placeholder = { Text("10.0.0.148") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next,
+                    ),
                     modifier = Modifier.weight(2f),
                 )
                 Spacer(Modifier.width(10.dp))
@@ -460,7 +490,10 @@ private fun IpConnectCard(
                     onValueChange = onPortChange,
                     label = { Text("Port") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
                     modifier = Modifier.weight(1f),
                 )
             }

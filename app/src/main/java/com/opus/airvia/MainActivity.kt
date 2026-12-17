@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     private var tab by mutableStateOf(0)
     /** Settings sub-page: the connection log (developer mode only). */
     private var showLogs by mutableStateOf(false)
+    private var showApps by mutableStateOf(false)
     private var airplaySpeakers by mutableStateOf<List<Speaker>>(emptyList())
     private var dlnaSpeakers by mutableStateOf<List<Speaker>>(emptyList())
     private var castSpeakers by mutableStateOf<List<Speaker>>(emptyList())
@@ -556,13 +557,13 @@ class MainActivity : ComponentActivity() {
                 NavigationBar {
                     NavigationBarItem(
                         selected = tab == 0,
-                        onClick = { tab = 0; showLogs = false },
+                        onClick = { tab = 0; showLogs = false; showApps = false },
                         icon = { SpeakerIcon() },
                         label = { Text("Cast") },
                     )
                     NavigationBarItem(
                         selected = tab == 1,
-                        onClick = { tab = 1; showLogs = false },
+                        onClick = { tab = 1; showLogs = false; showApps = false },
                         icon = { TuneIcon() },
                         label = { Text("Tune") },
                     )
@@ -571,6 +572,7 @@ class MainActivity : ComponentActivity() {
                         onClick = {
                             tab = 2
                             showLogs = false
+                            showApps = false
                             metaAccessGranted = NowPlaying.accessGranted(this@MainActivity)
                         },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
@@ -580,8 +582,9 @@ class MainActivity : ComponentActivity() {
             },
         ) { inner ->
             Box(Modifier.padding(inner)) {
-                androidx.activity.compose.BackHandler(enabled = showLogs && tab == 2) {
+                androidx.activity.compose.BackHandler(enabled = (showLogs || showApps) && tab == 2) {
                     showLogs = false
+                    showApps = false
                 }
                 when (tab) {
                     0 -> CastScreen(
@@ -649,6 +652,7 @@ class MainActivity : ComponentActivity() {
                             syncFromEngine()
                         },
                         lastSpeaker = lastSpeaker,
+                        nowPlaying = nowPlaying,
                     )
                     1 -> TuneScreen(
                         eqGains = eqGains,
@@ -669,6 +673,20 @@ class MainActivity : ComponentActivity() {
                             logLines = emptyList()
                         },
                         onBack = { showLogs = false },
+                    ) else if (showApps) AppCaptureScreen(
+                        apps = installedApps,
+                        selectedApps = selectedApps,
+                        onToggleApp = { pkg, checked ->
+                            val updated = selectedApps.toMutableSet()
+                            if (checked) updated.add(pkg) else updated.remove(pkg)
+                            selectedApps = updated
+                            Prefs.saveCapturePackages(this@MainActivity, updated)
+                        },
+                        onCaptureAllApps = {
+                            selectedApps = emptySet()
+                            Prefs.saveCapturePackages(this@MainActivity, emptySet())
+                        },
+                        onBack = { showApps = false },
                     ) else SettingsScreen(
                         devMode = devMode,
                         onDevMode = { on ->
@@ -701,14 +719,8 @@ class MainActivity : ComponentActivity() {
                             } catch (_: Exception) {
                             }
                         },
-                        apps = installedApps,
                         selectedApps = selectedApps,
-                        onToggleApp = { pkg, checked ->
-                            val updated = selectedApps.toMutableSet()
-                            if (checked) updated.add(pkg) else updated.remove(pkg)
-                            selectedApps = updated
-                            Prefs.saveCapturePackages(this@MainActivity, updated)
-                        },
+                        onOpenApps = { showApps = true },
                         onCaptureAllApps = {
                             selectedApps = emptySet()
                             Prefs.saveCapturePackages(this@MainActivity, emptySet())

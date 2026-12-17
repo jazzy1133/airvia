@@ -56,9 +56,8 @@ fun SettingsScreen(
     onGrantMetaAccess: () -> Unit,
     placeholderEnabled: Boolean,
     onTogglePlaceholder: (Boolean) -> Unit,
-    apps: List<AppEntry>,
     selectedApps: Set<String>,
-    onToggleApp: (String, Boolean) -> Unit,
+    onOpenApps: () -> Unit,
     onCaptureAllApps: () -> Unit,
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onThemeMode: (ThemeMode) -> Unit = {},
@@ -69,11 +68,6 @@ fun SettingsScreen(
     updateStatus: String = "",
     onCheckUpdates: () -> Unit = {},
 ) {
-    // Per-app picker search (1.3.5): filters the list below by app
-    // name or package name; filtering never changes the selection.
-    var appQuery by remember { mutableStateOf("") }
-    val shownApps = filterApps(apps, appQuery)
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -101,77 +95,64 @@ fun SettingsScreen(
                 ),
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    if (!metaAccessGranted) {
-                        Text(
-                            "Speakers can show the song title, artist and album " +
-                                "art — Android asks you to allow notification " +
-                                "access once so Airvia can read what's playing.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Allow notification access so Airvia can:\n" +
+                            "• show the song title, artist and album art on " +
+                            "your speakers\n" +
+                            "• keep your volume buttons controlling the " +
+                            "speakers when another app grabs them",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (metaAccessGranted) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Enabled",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            // Android only lets the user revoke this in system
+                            // settings, so Reset opens that page.
+                            TextButton(onClick = onGrantMetaAccess) { Text("Reset") }
+                        }
+                    } else {
                         Button(onClick = onGrantMetaAccess) {
                             Text("Allow notification access")
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "The same access also lets Airvia take the " +
-                                "volume buttons back automatically when " +
-                                "another app's session goes quiet mid-cast. " +
-                                "Without it, use \"Take volume control\" in " +
-                                "the notification or speaker picker.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else if (nowPlaying != null) {
-                        Text(
-                            nowPlaying.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            listOf(nowPlaying.artist, nowPlaying.album)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" · ")
-                                .ifEmpty { "—" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "This is what your AirPlay speakers display.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Text(
-                            "Nothing playing right now. Start music in any app " +
-                                "and its title and artwork will appear on the speaker.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = placeholderEnabled,
-                            onCheckedChange = { checked -> onTogglePlaceholder(checked) },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "Show Airvia as track info when an app provides none",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Without it, casting still works. Use " +
+                            "\"Take volume control\" in the notification " +
+                            "or speaker picker to get the volume buttons back.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (devMode) {
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = placeholderEnabled,
+                                onCheckedChange = { checked -> onTogglePlaceholder(checked) },
                             )
-                            Text(
-                                "The speaker shows the Airvia name and logo " +
-                                    "instead of a blank player. Real track " +
-                                    "info always replaces it.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Show Airvia as track info when an app provides none",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    "The speaker shows the Airvia name and logo " +
+                                        "instead of a blank player. Real track " +
+                                        "info always replaces it.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -228,62 +209,7 @@ fun SettingsScreen(
                     if (selectedApps.isNotEmpty()) {
                         TextButton(onClick = onCaptureAllApps) { Text("Reset") }
                     }
-                }
-            }
-        }
-        item {
-            OutlinedTextField(
-                value = appQuery,
-                onValueChange = { appQuery = it },
-                label = {
-                    Text(
-                        "Search apps",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    cursorColor = MaterialTheme.colorScheme.primary,
-                ),
-            )
-        }
-        if (appQuery.isNotBlank() && shownApps.isEmpty()) {
-            item {
-                Text(
-                    "No apps match your search.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        items(shownApps, key = { it.packageName }) { app ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    checked = app.packageName in selectedApps,
-                    onCheckedChange = { checked -> onToggleApp(app.packageName, checked) },
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        app.label,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        app.packageName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    TextButton(onClick = onOpenApps) { Text("Choose apps") }
                 }
             }
         }
