@@ -235,6 +235,12 @@ object CastEngine {
     val hasLiveSource: Boolean
         get() = broadcast != null
 
+    /** True while the captured audio is audible (see [Audibility]). */
+    val isAudible: Boolean
+        get() = broadcast?.let {
+            Audibility.isAudible(System.currentTimeMillis(), it.lastAudibleMs)
+        } ?: false
+
     fun snapshot(): List<SpeakerSession> =
         synchronized(sessionsLock) { sessions.values.toList() }
 

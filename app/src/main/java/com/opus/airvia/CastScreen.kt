@@ -85,6 +85,7 @@ fun CastScreen(
     onSleepTimer: (Int) -> Unit,
     lastSpeaker: Speaker?,
     devMode: Boolean = false,
+    audible: Boolean = true,
     statuses: Map<String, SpeakerStatus> = emptyMap(),
     onForgetPairing: (Speaker) -> Unit = {},
 ) {
@@ -110,6 +111,7 @@ fun CastScreen(
                     onDismissError = onStopAll,
                     sleepMinutes = sleepMinutes,
                     onSleepTimer = onSleepTimer,
+                    audible = audible,
                 )
             }
         }
@@ -150,6 +152,7 @@ fun CastScreen(
                     active = sState == CastEngine.State.STREAMING ||
                         sState == CastEngine.State.CONNECTING,
                     devMode = devMode,
+                    audible = audible,
                     volumePct = sessionVolumes[sp.key] ?: 100,
                     protocol = sessionProtocols[sp.key],
                     protocolPref = protocolPrefs[sp.key] ?: ProtocolPref.AUTO,
@@ -214,6 +217,7 @@ private fun NowCastingCard(
     onDismissError: () -> Unit,
     sleepMinutes: Int,
     onSleepTimer: (Int) -> Unit,
+    audible: Boolean,
 ) {
     val isError = state == CastEngine.State.ERROR
     Card(
@@ -230,7 +234,7 @@ private fun NowCastingCard(
         Column(Modifier.padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (state == CastEngine.State.STREAMING) {
-                    EqualizerBars()
+                    EqualizerBars(animate = audible)
                 } else if (state == CastEngine.State.CONNECTING) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                 } else {
@@ -319,9 +323,33 @@ private fun NowCastingCard(
     }
 }
 
-/** Three little bars dancing while audio streams. */
+/** Little bars dancing while audio is audible; resting still when silent. */
 @Composable
-internal fun EqualizerBars() {
+internal fun EqualizerBars(animate: Boolean = true) {
+    if (animate) AnimatedBars() else RestingBars()
+}
+
+@Composable
+private fun RestingBars() {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.height(22.dp),
+    ) {
+        for (i in 0..3) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.5f)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnimatedBars() {
     val transition = rememberInfiniteTransition(label = "eq")
     Row(
         horizontalArrangement = Arrangement.spacedBy(3.dp),

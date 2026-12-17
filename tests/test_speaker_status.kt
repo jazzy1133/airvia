@@ -35,6 +35,9 @@ fun main() {
     check("classify: 'mapping' is not a PIN", StatusResolver.classifyError("mapping failed while stopping") == StatusKind.FAILED)
     check("classify: PIN unavailable is a plain failure",
         StatusResolver.classifyError("PIN pairing is unavailable (no identity provider)") == StatusKind.FAILED)
+    check("audible just now", Audibility.isAudible(10_000L, 10_000L))
+    check("audible within hold", Audibility.isAudible(12_900L, 10_000L))
+    check("silent after hold", !Audibility.isAudible(13_001L, 10_000L))
     check("label consent", StatusResolver.userLabel(StatusKind.CONSENT_DENIED) == "Permission needed")
     check("label failed", StatusResolver.userLabel(StatusKind.FAILED) == "Couldn't connect")
     check("label idle empty", StatusResolver.userLabel(StatusKind.IDLE) == "")

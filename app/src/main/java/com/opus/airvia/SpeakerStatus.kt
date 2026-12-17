@@ -11,6 +11,15 @@ enum class LiveState { NONE, CONNECTING, STREAMING, ERROR }
 /** [detail] is the raw reason (shown in developer mode only). */
 data class SpeakerStatus(val kind: StatusKind, val detail: String? = null)
 
+/** Is the captured audio currently audible? Short hold so the gap
+ *  between two songs doesn't flicker the UI. */
+object Audibility {
+    const val HOLD_MS = 3_000L
+
+    fun isAudible(nowMs: Long, lastAudibleMs: Long): Boolean =
+        nowMs - lastAudibleMs <= HOLD_MS
+}
+
 /**
  * Pure status decisions (no Android imports, JVM-testable). The engine
  * remembers the last failure per speaker after its session is gone;

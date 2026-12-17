@@ -57,6 +57,7 @@ fun SpeakerCard(
     status: SpeakerStatus,
     active: Boolean,
     devMode: Boolean,
+    audible: Boolean,
     volumePct: Int,
     protocol: String?,
     protocolPref: ProtocolPref,
@@ -180,7 +181,7 @@ fun SpeakerCard(
                     )
                     if (!devMode && status.kind == StatusKind.CONNECTED) {
                         Spacer(Modifier.width(10.dp))
-                        EqualizerBars()
+                        EqualizerBars(animate = audible)
                     }
                 }
             }

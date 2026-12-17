@@ -129,6 +129,7 @@ class MainActivity : ComponentActivity() {
     // HAP PIN prompt (driven by PinRequestBus from the engine thread).
     private var pinPromptSpeaker by mutableStateOf<String?>(null)
     private var devMode by mutableStateOf(false)
+    private var audible by mutableStateOf(true)
     /** Per-speaker status; reassigned by the 400 ms sync, and Compose's
      *  structural equality skips recomposition when nothing changed. */
     private var speakerStatuses by mutableStateOf<Map<String, SpeakerStatus>>(emptyMap())
@@ -426,6 +427,7 @@ class MainActivity : ComponentActivity() {
         sessionVolumes = sessions.associate { it.speaker.key to it.volumePct }
         sessionProtocols = sessions.associate { it.speaker.key to it.protocol }
         sessionMuted = sessions.associate { it.speaker.key to it.muted }
+        audible = CastEngine.isAudible
         speakerStatuses = computeStatuses()
     }
 
@@ -586,6 +588,7 @@ class MainActivity : ComponentActivity() {
                         protocolPrefs = protocolPrefs,
                         pairings = pairings,
                         devMode = devMode,
+                        audible = audible,
                         statuses = speakerStatuses,
                         onForgetPairing = { sp ->
                             Prefs.forgetCredentials(this@MainActivity, sp)
