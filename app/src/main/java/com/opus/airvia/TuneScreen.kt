@@ -27,6 +27,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -58,6 +59,9 @@ fun TuneScreen(
     metaAccessGranted: Boolean,
     onGrantMetaAccess: () -> Unit,
     keyServiceEnabled: Boolean = false,
+    keyServiceStuck: Boolean = false,
+    batteryExempt: Boolean = true,
+    onBatteryExempt: () -> Unit = {},
     keyLeakAt: Long = 0L,
     keyRoutedAt: Long = 0L,
     onOpenKeyService: () -> Unit = {},
@@ -473,7 +477,11 @@ fun TuneScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            if (keyServiceEnabled) "Enabled" else "Disabled",
+                            when {
+                                keyServiceEnabled -> "Enabled"
+                                keyServiceStuck -> "Not running"
+                                else -> "Disabled"
+                            },
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
@@ -490,6 +498,30 @@ fun TuneScreen(
                             Spacer(Modifier.width(4.dp))
                         }
                         Button(onClick = onOpenKeyService) { Text("Accessibility") }
+                    }
+                    if (keyServiceStuck) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Stopped by the system. Turn Airvia volume buttons off and on again.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!batteryExempt) {
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Stops working after a while? Allow Airvia to run in the background.",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = onBatteryExempt) { Text("Allow") }
+                        }
                     }
                 }
             }

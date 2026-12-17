@@ -121,6 +121,8 @@ class MainActivity : ComponentActivity() {
     private var nowPlaying by mutableStateOf<NowPlayingInfo?>(null)
     private var metaAccessGranted by mutableStateOf(false)
     private var keyServiceEnabled by mutableStateOf(false)
+    private var keyServiceStuck by mutableStateOf(false)
+    private var batteryExempt by mutableStateOf(true)
     private var keyLeakAt by mutableStateOf(0L)
     private var keyRoutedAt by mutableStateOf(0L)
     private var installedApps by mutableStateOf<List<AppEntry>>(emptyList())
@@ -330,7 +332,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshKeyState() {
-        keyServiceEnabled = VolumeKeyService.isEnabled(this)
+        val listed = VolumeKeyService.isEnabled(this)
+        keyServiceEnabled = listed && VolumeKeyService.connected
+        keyServiceStuck = listed && !VolumeKeyService.connected
+        batteryExempt = VolumeKeyService.isBatteryExempt(this)
+        // The system may still be binding right after launch: re-check once.
+        if (keyServiceStuck) {
+            window.decorView.postDelayed({
+                val up = VolumeKeyService.connected
+                if (up) {
+                    keyServiceEnabled = true
+                    keyServiceStuck = false
+                }
+            }, 1500)
+        }
         keyLeakAt = Prefs.keyLeakAt(this)
         keyRoutedAt = Prefs.keyRoutedAt(this)
     }
@@ -615,6 +630,11 @@ class MainActivity : ComponentActivity() {
                         nowPlaying = nowPlaying,
                         metaAccessGranted = metaAccessGranted,
                         keyServiceEnabled = keyServiceEnabled,
+                        keyServiceStuck = keyServiceStuck,
+                        batteryExempt = batteryExempt,
+                        onBatteryExempt = {
+                            VolumeKeyService.requestBatteryExemption(this@MainActivity)
+                        },
                         keyLeakAt = keyLeakAt,
                         keyRoutedAt = keyRoutedAt,
                         onOpenKeyService = {
