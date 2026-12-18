@@ -1,6 +1,18 @@
 package com.opus.airvia
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
@@ -10,19 +22,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,45 +38,54 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+
+/** User-visible strings of the Tune screen (see SettingsText for why not R). */
+internal object TuneText {
+    const val title = "Equalizer"
+    const val custom = "Custom"
+    const val reset = "Reset"
+    const val preamp = "Preamp"
+    const val footer = "Shapes the sound on every speaker, live. Changes are saved and apply whenever you cast."
+}
 
 /**
  * The Tune tab: 5-band EQ + preamp (applied live to the cast stream).
  * App-level options (capture picker, appearance, updates…) live in
  * SettingsScreen.kt.
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun TuneScreen(
     eqGains: DoubleArray,
     eqPreamp: Double,
     onEqChange: (DoubleArray, Double) -> Unit,
 ) {
+    val active = Eq.PRESETS.firstOrNull { preset ->
+        abs(preset.preampDb - eqPreamp) < 0.01 &&
+            preset.gains.indices.all { abs(preset.gains[it] - eqGains[it]) < 0.01 }
+    }
+    val flat = Eq.PRESETS.first()
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(bottom = 96.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
     ) {
-        item { Spacer(Modifier.height(4.dp)) }
-
-        // --- EQ ------------------------------------------------------
         item {
             Text(
-                "Equalizer",
+                TuneText.title,
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
             )
         }
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ),
             ) {
                 Column(Modifier.padding(16.dp)) {
@@ -81,16 +95,38 @@ fun TuneScreen(
                             .horizontalScroll(rememberScrollState()),
                     ) {
                         for (preset in Eq.PRESETS) {
-                            val selected = preset.preampDb == eqPreamp &&
-                                preset.gains.indices.all { preset.gains[it] == eqGains[it] }
+                            val selected = preset === active
                             FilterChip(
                                 selected = selected,
                                 onClick = { onEqChange(preset.gains.copyOf(), preset.preampDb) },
                                 label = { Text(preset.name) },
+                                leadingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else null,
                             )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    ) {
+                        Text(
+                            if (active == null) TuneText.custom else active.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = { onEqChange(flat.gains.copyOf(), flat.preampDb) },
+                            enabled = active !== flat,
+                        ) { Text(TuneText.reset) }
+                    }
                     for (band in 0 until DspProcessor.BAND_COUNT) {
                         EqBandRow(
                             label = freqLabel(DspProcessor.BAND_FREQS[band]),
@@ -102,50 +138,66 @@ fun TuneScreen(
                             },
                         )
                     }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     EqBandRow(
-                        label = "Preamp",
+                        label = TuneText.preamp,
                         db = eqPreamp,
                         onChange = { db -> onEqChange(eqGains.copyOf(), db) },
                     )
                     Text(
-                        "Shapes the sound on every speaker, live. Applies to " +
-                            "AirPlay, DLNA and Chromecast alike (it runs on the " +
-                            "phone's captured audio).",
+                        TuneText.footer,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp),
                     )
                 }
             }
         }
-
-        item { Spacer(Modifier.height(8.dp)) }
     }
 }
 
+/** Label and value on one line, slider below: survives large font scales. */
 @Composable
 private fun EqBandRow(label: String, db: Double, onChange: (Double) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            modifier = Modifier.width(76.dp),
-        )
+    val valueText = dbLabel(db)
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                valueText,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // Continuous track that snaps to whole dB: no 25 tick marks per row.
         Slider(
             value = db.toFloat(),
-            onValueChange = { onChange(it.toDouble()) },
+            onValueChange = { onChange(it.roundToInt().toDouble()) },
             valueRange = -12f..12f,
-            steps = 23,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    contentDescription = label
+                    stateDescription = valueText
+                },
         )
-        Text(
-            (if (db > 0) "+" else "") + "%.0f dB".format(db),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            modifier = Modifier.width(52.dp),
-        )
+    }
+}
+
+private fun dbLabel(db: Double): String {
+    val v = db.roundToInt()
+    return when {
+        v > 0 -> "+$v dB"
+        v < 0 -> "\u2212${-v} dB"
+        else -> "0 dB"
     }
 }
 
