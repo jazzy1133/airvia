@@ -56,10 +56,9 @@ object PhoneSilencer {
                     am.getStreamVolume(AudioManager.STREAM_MUSIC) != 0
                 ) {
                     am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
-                    // Most likely a volume key that missed Airvia's
-                    // session: remember it, so the opt-in key fallback
-                    // is offered / engaged on this phone.
-                    appContext?.let { Prefs.saveKeyLeak(it, "silencer") }
+                    // Not remembered as a key leak: the cause may be
+                    // the user, another app or an alarm, and a false
+                    // positive would stick across casts.
                     LogBus.log(
                         "[silencer] re-zeroed phone media volume " +
                             "(something raised it while casting)",

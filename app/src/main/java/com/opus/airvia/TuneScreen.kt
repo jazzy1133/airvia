@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,7 +85,7 @@ fun TuneScreen(
 ) {
     // The per-app list lives on its own screen: it can hold hundreds
     // of apps and used to push every setting below it out of reach.
-    var pickingApps by remember { mutableStateOf(false) }
+    var pickingApps by rememberSaveable { mutableStateOf(false) }
     // Hoisted so coming back from the picker keeps the scroll position.
     val listState = rememberLazyListState()
     BackHandler(enabled = pickingApps) { pickingApps = false }

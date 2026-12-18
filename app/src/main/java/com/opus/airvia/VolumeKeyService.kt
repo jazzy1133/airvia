@@ -49,6 +49,10 @@ class VolumeKeyService : AccessibilityService() {
      *  the system never sees half a press when the mode flips. */
     private val passedDown = HashSet<Int>()
 
+    /** Key codes whose DOWN was consumed: their UP is consumed too, even
+     *  if the cast ended or the mode flipped mid-press. */
+    private val consumedDown = HashSet<Int>()
+
     private val check = Runnable { runCheck() }
 
     override fun onServiceConnected() {
@@ -77,6 +81,7 @@ class VolumeKeyService : AccessibilityService() {
         if (event.action == KeyEvent.ACTION_UP) {
             if (code == repeatCode) stopRepeat()
             if (passedDown.remove(code)) return false
+            if (consumedDown.remove(code)) return true
             return fallback.intercepting
         }
         if (event.action != KeyEvent.ACTION_DOWN) return fallback.intercepting
@@ -96,6 +101,7 @@ class VolumeKeyService : AccessibilityService() {
                 false
             }
             KeyFallback.Decision.CONSUME -> {
+                consumedDown.add(code)
                 step(dir)
                 startRepeat(code, dir)
                 true
@@ -108,9 +114,12 @@ class VolumeKeyService : AccessibilityService() {
         val casting = VolumeKeys.casting && CastEngine.activeCount > 0
         if (casting && seenEpoch != VolumeKeys.castEpoch) {
             seenEpoch = VolumeKeys.castEpoch
-            val remembered = Prefs.keyLeakAt(this) > 0
+            val remembered = KeyFallback.rememberedLeak(
+                Prefs.keyLeakAt(this), System.currentTimeMillis(),
+            )
             fallback.onCastStart(rememberedLeak = remembered)
             passedDown.clear()
+            consumedDown.clear()
             LogBus.log(
                 "[volume] fallback " +
                     if (remembered) "handling keys (needed on this phone before)"
@@ -122,12 +131,14 @@ class VolumeKeyService : AccessibilityService() {
             main.removeCallbacks(check)
             stopRepeat()
             passedDown.clear()
+            // consumedDown is kept: a late UP of a consumed DOWN is still
+            // swallowed (and removed) in onKeyEvent.
         }
     }
 
     private fun onProviderCalled() {
         val wasUnknown = fallback.outcome == KeyFallback.Outcome.UNKNOWN
-        fallback.onProviderCallback(SystemClock.uptimeMillis())
+        fallback.onProviderCallback()
         if (wasUnknown && fallback.outcome == KeyFallback.Outcome.ROUTED) {
             main.removeCallbacks(check)
             Prefs.saveKeyRouted(this)
@@ -137,12 +148,13 @@ class VolumeKeyService : AccessibilityService() {
 
     private fun runCheck() {
         val leaked = fallback.onCheck(SystemClock.uptimeMillis()) ?: return
-        Prefs.saveKeyLeak(this, "probe")
+        Prefs.saveKeyLeak(this)
         LogBus.log(
             "[volume] key missed Airvia's session (went to the phone) — " +
                 "fallback now handles the buttons",
         )
-        if (leaked != 0) step(leaked)
+        val steps = KeyFallback.compensation(leaked)
+        if (steps != 0) step(steps)
     }
 
     // --- Held key ---------------------------------------------------
@@ -186,7 +198,10 @@ class VolumeKeyService : AccessibilityService() {
     /** Apply [steps] key presses to every speaker and show the bar. */
     private fun step(steps: Int) {
         CastEngine.stepAllVolumes(steps * STEP_PCT)
-        val level = CastEngine.volumePct
+        val sessions = CastEngine.snapshot()
+        // Several speakers can differ (or one be capped): show the average.
+        val level = if (sessions.isEmpty()) CastEngine.volumePct
+        else sessions.sumOf { it.volumePct } / sessions.size
         if (overlay?.show(level) != true) showLevel()
     }
 
@@ -205,11 +220,18 @@ class VolumeKeyService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        connected = false
+        teardown()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        teardown()
+        LogBus.log("[volume] key fallback service stopped")
+        super.onDestroy()
+    }
+
+    /** Release everything; safe to run twice (unbind, then destroy). */
+    private fun teardown() {
         connected = false
         main.removeCallbacks(check)
         stopRepeat()
@@ -217,8 +239,10 @@ class VolumeKeyService : AccessibilityService() {
         toast?.cancel()
         overlay?.remove()
         overlay = null
-        LogBus.log("[volume] key fallback service stopped")
-        super.onDestroy()
+        passedDown.clear()
+        consumedDown.clear()
+        fallback.onCastStop()
+        seenEpoch = -1
     }
 
     companion object {
@@ -259,7 +283,8 @@ class VolumeKeyService : AccessibilityService() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 ctx.startActivity(list)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                failed(ctx, "Couldn't open Accessibility settings", e)
             }
         }
 
@@ -280,7 +305,8 @@ class VolumeKeyService : AccessibilityService() {
                         Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    failed(ctx, "Couldn't open battery settings", e)
                 }
             }
         }
@@ -296,15 +322,26 @@ class VolumeKeyService : AccessibilityService() {
                     Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                failed(ctx, "Couldn't open battery settings", e)
             }
+        }
+
+        private fun failed(ctx: Context, what: String, e: Exception) {
+            LogBus.log("[volume] $what: ${e.javaClass.simpleName} ${e.message}")
+            Toast.makeText(
+                ctx.applicationContext,
+                "$what. Open Android Settings manually.",
+                Toast.LENGTH_LONG,
+            ).show()
         }
 
         fun isBatteryExempt(ctx: Context): Boolean = try {
             (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
                 .isIgnoringBatteryOptimizations(ctx.packageName)
-        } catch (_: Exception) {
-            true
+        } catch (e: Exception) {
+            LogBus.log("[volume] battery exemption check failed: ${e.message}")
+            false
         }
 
         /** True when the user has enabled this service in Settings. */

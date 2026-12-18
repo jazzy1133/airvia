@@ -66,7 +66,8 @@ object VolumeKeys {
             CastEngine.volumePct,
         ) {
             override fun onSetVolumeTo(volume: Int) {
-                providerListener?.invoke()
+                // Not a key: a slider (or another caller) must not count
+                // as proof that the hardware keys reach this session.
                 CastEngine.setAllVolumes(volume)
             }
 

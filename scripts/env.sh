@@ -84,26 +84,46 @@ for f in "$HOME/kplugins/kotlin-compose-compiler-plugin-embeddable-$KOTLIN_VER.j
   [ -f "$f" ] && { COMPOSE_PLUGIN="$f"; break; }
 done
 
-_fetch() { # url dest
+_sha256() { # file
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+  else _envdie "sha256sum or shasum is required to verify downloads"; fi
+}
+_fetch() { # url dest sha256
   mkdir -p "$(dirname "$2")"
   echo "  downloading $(basename "$2")"
-  curl -fL --retry 3 -s -o "$2.part" "$1" && mv "$2.part" "$2" || _envdie "download failed: $1"
+  rm -f "$2.part"
+  curl -fL --retry 3 -s -o "$2.part" "$1" || { rm -f "$2.part"; _envdie "download failed: $1"; }
+  local got; got="$(_sha256 "$2.part")"
+  if [ "$got" != "$3" ]; then
+    rm -f "$2.part"
+    _envdie "checksum mismatch for $(basename "$2"): expected $3, got $got"
+  fi
+  mv "$2.part" "$2"
 }
+# Pinned sha256 of every downloaded artifact (Kotlin $KOTLIN_VER).
+[ "$KOTLIN_VER" = "2.1.0" ] || _envdie "no pinned checksums for Kotlin $KOTLIN_VER: update scripts/env.sh"
+SHA_KOTLIN_ZIP=b6698d5728ad8f9edcdd01617d638073191d8a03139cc538a391b4e3759ad297
+SHA_EMBED=c1b139a6f251c3b99e92befa326cb75d93a001d74c3ac601155a8cdb0d253783
+SHA_COMPOSE=79563a7d0380f4449c9773b608541a67ae10d3a372cb5a335682aa57487be0ef
 MAVEN=https://repo1.maven.org/maven2/org/jetbrains/kotlin
 if [ -z "$K2_LIB" ]; then
   echo "=== Fetching Kotlin $KOTLIN_VER compiler into $TOOLS_DIR ==="
   command -v unzip >/dev/null || _envdie "unzip is required"
-  _fetch "https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VER/kotlin-compiler-$KOTLIN_VER.zip" "$TOOLS_DIR/kotlin-compiler.zip"
-  unzip -q -o "$TOOLS_DIR/kotlin-compiler.zip" -d "$TOOLS_DIR" && rm -f "$TOOLS_DIR/kotlin-compiler.zip"
+  _fetch "https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VER/kotlin-compiler-$KOTLIN_VER.zip" "$TOOLS_DIR/kotlin-compiler.zip" "$SHA_KOTLIN_ZIP"
+  rm -rf "$TOOLS_DIR/kotlinc"
+  unzip -q -o "$TOOLS_DIR/kotlin-compiler.zip" -d "$TOOLS_DIR" || { rm -rf "$TOOLS_DIR/kotlinc"; _envdie "unzip of the Kotlin compiler failed"; }
+  rm -f "$TOOLS_DIR/kotlin-compiler.zip"
   K2_LIB="$TOOLS_DIR/kotlinc/lib"
+  [ -f "$K2_LIB/kotlin-stdlib.jar" ] || { rm -rf "$TOOLS_DIR/kotlinc"; _envdie "Kotlin compiler extraction incomplete (no kotlin-stdlib.jar)"; }
 fi
 if [ -z "$EMBED_JAR" ]; then
   EMBED_JAR="$TOOLS_DIR/kotlin-compiler-embeddable-$KOTLIN_VER.jar"
-  _fetch "$MAVEN/kotlin-compiler-embeddable/$KOTLIN_VER/kotlin-compiler-embeddable-$KOTLIN_VER.jar" "$EMBED_JAR"
+  _fetch "$MAVEN/kotlin-compiler-embeddable/$KOTLIN_VER/kotlin-compiler-embeddable-$KOTLIN_VER.jar" "$EMBED_JAR" "$SHA_EMBED"
 fi
 if [ -z "$COMPOSE_PLUGIN" ]; then
   COMPOSE_PLUGIN="$TOOLS_DIR/kotlin-compose-compiler-plugin-embeddable-$KOTLIN_VER.jar"
-  _fetch "$MAVEN/kotlin-compose-compiler-plugin-embeddable/$KOTLIN_VER/kotlin-compose-compiler-plugin-embeddable-$KOTLIN_VER.jar" "$COMPOSE_PLUGIN"
+  _fetch "$MAVEN/kotlin-compose-compiler-plugin-embeddable/$KOTLIN_VER/kotlin-compose-compiler-plugin-embeddable-$KOTLIN_VER.jar" "$COMPOSE_PLUGIN" "$SHA_COMPOSE"
 fi
 SERIAL_PLUGIN="$K2_LIB/kotlin-serialization-compiler-plugin.jar"
 [ -f "$SERIAL_PLUGIN" ] || _envdie "serialization plugin missing: $SERIAL_PLUGIN"
@@ -112,6 +132,9 @@ RUNCP="$EMBED_JAR:$K2_LIB/kotlin-stdlib.jar:$K2_LIB/kotlinx-coroutines-core-jvm.
 KOTLINC="$JAVA_HOME/bin/java -cp $RUNCP org.jetbrains.kotlin.cli.jvm.K2JVMCompiler"
 
 # ---- Signing key -----------------------------------------------------
+# Default: the standard Android debug keystore. Builds made with the older
+# default (build-manual/debug.keystore in the jazzy checkout) are signed with
+# a different key: uninstall them first, or export KEYSTORE=<that file>.
 KEYSTORE="${KEYSTORE:-$HOME/.android/debug.keystore}"
 
 # ---- Misc ------------------------------------------------------------
