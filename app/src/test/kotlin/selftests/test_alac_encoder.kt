@@ -1,3 +1,5 @@
+package selftests.alacencoder
+
 import com.opus.airvia.raop.AlacEncoder
 
 /**
@@ -109,7 +111,7 @@ fun main() {
 
     if (failures > 0) {
         println("RESULT: $failures FAILURES")
-        kotlin.system.exitProcess(1)
+        throw AssertionError("$failures self-test check(s) failed")
     }
     println("RESULT: ALL PASS")
 }

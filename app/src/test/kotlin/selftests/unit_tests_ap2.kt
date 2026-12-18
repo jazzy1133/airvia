@@ -1,3 +1,5 @@
+package selftests.ap2
+
 import com.opus.airvia.ap2.Ap2Channel
 import com.opus.airvia.ap2.Ap2AudioPackets
 import com.opus.airvia.ap2.AlacFrame
@@ -279,5 +281,5 @@ fun main() {
 
     if (failures == 0) println("ALL AP2 CHECKS PASSED")
     else println("$failures AP2 CHECK(S) FAILED")
-    kotlin.system.exitProcess(if (failures == 0) 0 else 1)
+    check(failures == 0) { "$failures AP2 self-test check(s) failed" }
 }

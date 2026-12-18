@@ -1,3 +1,5 @@
+package selftests.features
+
 import com.opus.airvia.BroadcastCapture
 import com.opus.airvia.Dmap
 import com.opus.airvia.DspProcessor
@@ -265,7 +267,7 @@ fun main() {
 
     if (failures > 0) {
         println("NEW-FEATURE TESTS FAILED: $failures")
-        kotlin.system.exitProcess(1)
+        throw AssertionError("$failures self-test check(s) failed")
     }
     println("ALL NEW-FEATURE CHECKS PASSED")
 }

@@ -1,3 +1,5 @@
+package selftests.discoverymerge
+
 import com.opus.airvia.Speaker
 import com.opus.airvia.mergeDeviceSpeakers
 
@@ -90,7 +92,7 @@ fun main() {
 
     if (failures > 0) {
         println("RESULT: $failures FAILURES")
-        kotlin.system.exitProcess(1)
+        throw AssertionError("$failures self-test check(s) failed")
     }
     println("RESULT: ALL PASS")
 }

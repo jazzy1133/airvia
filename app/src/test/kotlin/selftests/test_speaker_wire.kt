@@ -1,3 +1,5 @@
+package selftests.speakerwire
+
 import com.opus.airvia.Speaker
 import com.opus.airvia.SpeakerKind
 import com.opus.airvia.SpeakerWire
@@ -119,7 +121,7 @@ fun main() {
 
     if (failures > 0) {
         println("RESULT: $failures FAILURES")
-        kotlin.system.exitProcess(1)
+        throw AssertionError("$failures self-test check(s) failed")
     }
     println("RESULT: ALL PASS")
 }

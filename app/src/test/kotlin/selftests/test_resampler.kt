@@ -1,3 +1,5 @@
+package selftests.resampler
+
 import com.opus.airvia.StreamResampler
 import kotlin.math.abs
 import kotlin.math.sin
@@ -56,7 +58,7 @@ fun main() {
 
     if (failures > 0) {
         println("RESAMPLER TESTS FAILED: $failures")
-        kotlin.system.exitProcess(1)
+        throw AssertionError("$failures self-test check(s) failed")
     }
     println("ALL RESAMPLER CHECKS PASSED")
 }
