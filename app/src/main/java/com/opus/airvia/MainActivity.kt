@@ -702,7 +702,6 @@ class MainActivity : ComponentActivity() {
                             logLines = LogBus.snapshot()
                             showLogs = true
                         },
-                        nowPlaying = nowPlaying,
                         metaAccessGranted = metaAccessGranted,
                         placeholderEnabled = placeholderMeta,
                         onTogglePlaceholder = { enabled ->

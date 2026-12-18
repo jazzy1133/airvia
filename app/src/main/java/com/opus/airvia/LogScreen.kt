@@ -43,33 +43,22 @@ fun LogScreen(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
     ) {
-        Spacer(Modifier.height(4.dp))
-        if (onBack != null) {
-            androidx.compose.material3.TextButton(onClick = onBack) { Text("← Settings") }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Connection log",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    "Everything the speaker and Airvia say to each other.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(onClick = onCopy) {
-                CopyIcon()
-            }
-            IconButton(onClick = onShare) {
-                Icon(Icons.Filled.Share, contentDescription = "Share log")
-            }
-            IconButton(onClick = onClear) {
-                Icon(Icons.Filled.Delete, contentDescription = "Clear log")
-            }
-        }
+        SubPageHeader(
+            title = "Connection log",
+            subtitle = "Everything the speaker and Airvia say to each other.",
+            onBack = onBack,
+            actions = {
+                IconButton(onClick = onCopy) {
+                    CopyIcon()
+                }
+                IconButton(onClick = onShare) {
+                    Icon(Icons.Filled.Share, contentDescription = "Share log")
+                }
+                IconButton(onClick = onClear) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Clear log")
+                }
+            },
+        )
         Spacer(Modifier.height(12.dp))
         Card(
             modifier = Modifier.fillMaxSize(),

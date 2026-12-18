@@ -58,21 +58,18 @@ fun AppCaptureScreen(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
     ) {
-        Spacer(Modifier.height(4.dp))
-        TextButton(onClick = onBack) { Text("← Settings") }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                SectionTitle("Capture from")
-                Text(
-                    selectedAppsLabel(selectedApps.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (selectedApps.isNotEmpty()) {
-                TextButton(onClick = onCaptureAllApps) { Text("Reset") }
-            }
-        }
+        SubPageHeader(
+            title = "Capture from",
+            subtitle = selectedAppsLabel(selectedApps.size),
+            onBack = onBack,
+            actions = {
+                if (selectedApps.isNotEmpty()) {
+                    TextButton(onClick = onCaptureAllApps) {
+                        Text(SettingsText.settings_capture_clear)
+                    }
+                }
+            },
+        )
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = query,
