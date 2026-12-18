@@ -6,3 +6,4 @@ local.properties
 docs/superpowers/
 libs/
 build-manual/
+.tools/
