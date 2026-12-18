@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -202,6 +203,9 @@ class MainActivity : ComponentActivity() {
     private val engineListener: (CastEngine.State) -> Unit = { syncFromEngine() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Draw behind the status and navigation bars (M3 edge-to-edge);
+        // Scaffold/TopAppBar/NavigationBar consume the insets themselves.
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         PhoneSilencer.healIfStale(this)
         Prefs.loadEq(this)
