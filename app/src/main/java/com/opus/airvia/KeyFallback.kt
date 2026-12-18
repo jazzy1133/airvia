@@ -12,9 +12,11 @@ package com.opus.airvia
  *
  *  - PROBE (default while casting): every key is passed through. If
  *    the provider callback doesn't follow within [PROBE_WINDOW_MS], the
- *    key missed our session: switch to INTERCEPT for the rest of the
- *    cast and report how many steps leaked so the caller can apply
- *    them to the speaker.
+ *    key MAY have missed our session. One miss is not trusted (a slow
+ *    callback looks the same); a callback arriving late, or a routed
+ *    key, forgets it. The second consecutive miss switches to
+ *    INTERCEPT for the rest of the cast and reports how many steps of
+ *    that key leaked so the caller can apply them to the speaker.
  *  - INTERCEPT: keys are consumed and handled by the caller. Used after
  *    a leak in this cast, or from the start when a leak was seen on
  *    this phone before (the caller remembers that).
@@ -38,11 +40,13 @@ class KeyFallback {
     private var casting = false
     private var pendingSince = -1L
     private var pendingSteps = 0
+    private var misses = 0
 
     fun onCastStart(rememberedLeak: Boolean) {
         casting = true
         intercepting = rememberedLeak
         outcome = Outcome.UNKNOWN
+        misses = 0
         clearPending()
     }
 
@@ -50,6 +54,7 @@ class KeyFallback {
         casting = false
         intercepting = false
         outcome = Outcome.UNKNOWN
+        misses = 0
         clearPending()
     }
 
@@ -62,24 +67,32 @@ class KeyFallback {
         return Decision.PASS
     }
 
-    /** Airvia's VolumeProvider was called: the key reached our session. */
-    fun onProviderCallback(@Suppress("UNUSED_PARAMETER") now: Long) {
-        if (!casting || intercepting || pendingSince < 0) return
+    /**
+     * Airvia's VolumeProvider was adjusted by a key: the key reached our
+     * session. A callback with no key pending is a late answer to an
+     * earlier miss, which proves routing works: forget that miss.
+     */
+    fun onProviderCallback() {
+        if (!casting || intercepting) return
+        misses = 0
+        if (pendingSince < 0) return
         outcome = Outcome.ROUTED
         clearPending()
     }
 
     /**
      * Run [PROBE_WINDOW_MS] after a passed key. Returns null while there
-     * is nothing to decide, or the number of leaked steps (may be 0)
-     * when the key is judged to have missed our session — from then on
-     * [intercepting] is true.
+     * is nothing to decide (including a first, untrusted miss), or the
+     * number of leaked steps (may be 0) when a second consecutive key is
+     * judged to have missed our session — from then on [intercepting]
+     * is true.
      */
     fun onCheck(now: Long): Int? {
         if (!casting || intercepting || pendingSince < 0) return null
         if (now - pendingSince < PROBE_WINDOW_MS) return null
         val leaked = pendingSteps
         clearPending()
+        if (++misses < MISSES_TO_LEAK) return null
         intercepting = true
         outcome = Outcome.LEAKED
         return leaked
@@ -95,5 +108,20 @@ class KeyFallback {
          *  Binder round trips are a few ms; this is generous, and a
          *  wrong "leak" verdict only means the fallback takes over. */
         const val PROBE_WINDOW_MS = 400L
+
+        /** Consecutive missed keys before a leak is believed. */
+        const val MISSES_TO_LEAK = 2
+
+        /** A remembered leak is trusted this long (30 days), then the
+         *  next cast probes again. */
+        const val LEAK_MEMORY_MS = 30L * 24 * 60 * 60 * 1000
+
+        /** Should this cast intercept from the first key, given when a
+         *  leak was saved ([leakAt], epoch ms, 0 = never)? */
+        fun rememberedLeak(leakAt: Long, now: Long): Boolean =
+            leakAt > 0L && now - leakAt < LEAK_MEMORY_MS
+
+        /** Steps to apply to the speaker for keys that leaked to the phone. */
+        fun compensation(leaked: Int): Int = leaked
     }
 }

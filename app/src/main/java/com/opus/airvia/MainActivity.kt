@@ -382,21 +382,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val keyRecheck = object : Runnable {
+        private var tries = 0
+        override fun run() {
+            if (VolumeKeyService.connected) {
+                tries = 0
+                keyServiceEnabled = true
+                keyServiceStuck = false
+            } else if (++tries < 4) {
+                window.decorView.postDelayed(this, 1500)
+            } else {
+                tries = 0
+            }
+        }
+    }
+
     private fun refreshKeyState() {
         val listed = VolumeKeyService.isEnabled(this)
         keyServiceEnabled = listed && VolumeKeyService.connected
         keyServiceStuck = listed && !VolumeKeyService.connected
         batteryExempt = VolumeKeyService.isBatteryExempt(this)
         // The system may still be binding right after launch: re-check once.
-        if (keyServiceStuck) {
-            window.decorView.postDelayed({
-                val up = VolumeKeyService.connected
-                if (up) {
-                    keyServiceEnabled = true
-                    keyServiceStuck = false
-                }
-            }, 1500)
-        }
+        window.decorView.removeCallbacks(keyRecheck)
+        if (keyServiceStuck) window.decorView.postDelayed(keyRecheck, 1500)
         keyLeakAt = Prefs.keyLeakAt(this)
         keyRoutedAt = Prefs.keyRoutedAt(this)
     }

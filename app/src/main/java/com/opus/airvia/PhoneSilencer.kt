@@ -73,7 +73,9 @@ object PhoneSilencer {
                         // trigger (VolumeKeys reads this, no permission
                         // needed — the guard already proved the leak).
                         lastLeakAtMs = android.os.SystemClock.uptimeMillis()
-                        appContext?.let { Prefs.saveKeyLeak(it, "silencer") }
+                        // Not remembered as a key leak: the cause may be
+                        // the user, another app or an alarm, and a false
+                        // positive would stick across casts.
                         LogBus.log(
                             "[silencer] re-zeroed phone media volume from $level " +
                                 "(something raised it while casting)",

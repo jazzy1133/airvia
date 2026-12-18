@@ -368,8 +368,6 @@ object Prefs {
         prefs(ctx).edit().putBoolean("hires_48k", enabled).apply()
     }
 
-    // --- Auto-reconnect (1.3.0) ----------------------------------------------
-
     // --- Volume-key fallback (issue #5) -------------------------------
 
     /** When the volume keys were last seen to MISS Airvia's session on
@@ -377,15 +375,9 @@ object Prefs {
      *  from the first key of later casts. */
     fun keyLeakAt(ctx: Context): Long = prefs(ctx).getLong("key_leak_at", 0L)
 
-    /** How that miss was seen: "probe" (key service) or "silencer"
-     *  (phone media volume raised mid-cast). */
-    fun keyLeakSource(ctx: Context): String =
-        prefs(ctx).getString("key_leak_source", "") ?: ""
-
-    fun saveKeyLeak(ctx: Context, source: String) {
+    fun saveKeyLeak(ctx: Context) {
         prefs(ctx).edit()
             .putLong("key_leak_at", System.currentTimeMillis())
-            .putString("key_leak_source", source)
             .apply()
     }
 
@@ -404,6 +396,8 @@ object Prefs {
             .remove("key_routed_at")
             .apply()
     }
+
+    // --- Auto-reconnect (1.3.0) ----------------------------------------------
 
     /** Reconnect speakers whose session dropped unexpectedly while the
      *  capture pipeline is alive. Default ON. */

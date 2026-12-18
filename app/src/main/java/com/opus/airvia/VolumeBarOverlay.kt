@@ -75,7 +75,10 @@ class VolumeBarOverlay(private val ctx: Context) {
             main.removeCallbacks(hide)
             main.postDelayed(hide, HIDE_MS)
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            LogBus.log("[volume] overlay failed: ${e.javaClass.simpleName} ${e.message}")
+            // Detach anything already added so no orphan window is left.
+            remove()
             view = null
             false
         }
