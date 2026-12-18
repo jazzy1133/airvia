@@ -43,12 +43,30 @@ fun VolumeDownIcon(
 }
 
 @Composable
+fun VolumeOffIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+    contentDescription: String? = "Muted",
+) {
+    Icon(painterResource(drawableId("ic_volume_off")), contentDescription = contentDescription, modifier = modifier, tint = tint)
+}
+
+@Composable
 fun VolumeUpIcon(
     modifier: Modifier = Modifier,
     tint: Color = LocalContentColor.current,
     contentDescription: String? = "Volume up",
 ) {
     Icon(painterResource(drawableId("ic_volume_up")), contentDescription = contentDescription, modifier = modifier, tint = tint)
+}
+
+@Composable
+fun TimerIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+    contentDescription: String? = "Sleep timer",
+) {
+    Icon(painterResource(drawableId("ic_timer")), contentDescription = contentDescription, modifier = modifier, tint = tint)
 }
 
 @Composable

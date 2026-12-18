@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.basicMarquee
@@ -24,11 +25,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
@@ -38,6 +46,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -50,9 +59,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -91,6 +100,9 @@ fun CastScreen(
     statuses: Map<String, SpeakerStatus> = emptyMap(),
     onForgetPairing: (Speaker) -> Unit = {},
     nowPlaying: NowPlayingInfo? = null,
+    sleepMinutes: Int = 0,
+    sleepRemainingMin: Int = 0,
+    onSleepTimer: (Int) -> Unit = {},
 ) {
     LazyColumn(
         modifier = Modifier
@@ -114,6 +126,9 @@ fun CastScreen(
                     onStopAll = onStopAll,
                     onDismissError = onStopAll,
                     audible = audible,
+                    sleepMinutes = sleepMinutes,
+                    sleepRemainingMin = sleepRemainingMin,
+                    onSleepTimer = onSleepTimer,
                 )
             }
         }
@@ -128,8 +143,7 @@ fun CastScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Speakers",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .weight(1f)
@@ -146,7 +160,7 @@ fun CastScreen(
         }
 
         if (speakers.isEmpty()) {
-            item { EmptySpeakersCard(scanning) }
+            item { EmptySpeakersCard(scanning, onRescan) }
         } else {
             items(speakers, key = { it.key }) { sp ->
                 val sState = sessionStates[sp.key]
@@ -224,7 +238,20 @@ private fun NowCastingCard(
     onStopAll: () -> Unit,
     onDismissError: () -> Unit,
     audible: Boolean,
+    sleepMinutes: Int,
+    sleepRemainingMin: Int,
+    onSleepTimer: (Int) -> Unit,
 ) {
+    var timerOpen by rememberSaveable { mutableStateOf(false) }
+    val armed = sleepMinutes > 0
+    if (timerOpen) {
+        SleepTimerDialog(
+            selectedMinutes = sleepMinutes,
+            remainingMin = sleepRemainingMin,
+            onSelect = onSleepTimer,
+            onDismiss = { timerOpen = false },
+        )
+    }
     val isError = state == CastEngine.State.ERROR
     // Text on the tinted card must use its matching "on" color (contrast).
     val onCard = if (isError) {
@@ -234,7 +261,7 @@ private fun NowCastingCard(
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
             containerColor = if (isError) {
                 MaterialTheme.colorScheme.errorContainer
@@ -272,10 +299,11 @@ private fun NowCastingCard(
                             CastEngine.State.IDLE -> ""
                         },
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
+                        modifier = Modifier.basicMarquee(
+                            iterations = if (rememberReduceMotion()) 0 else Int.MAX_VALUE,
+                        ),
                     )
                     Text(
                         activeSpeakers.joinToString("  ·  ") { sp ->
@@ -285,17 +313,6 @@ private fun NowCastingCard(
                         style = MaterialTheme.typography.bodyMedium,
                         color = onCard,
                     )
-                }
-                Button(
-                    onClick = if (isError) onDismissError else onStopAll,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                ) {
-                    StopIcon(modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (isError) "Dismiss" else "Stop all")
                 }
             }
             if (isError && error != null) {
@@ -316,14 +333,125 @@ private fun NowCastingCard(
                     color = onCard,
                 )
             }
+            Spacer(Modifier.height(12.dp))
+            // Actions live on their own row so the title keeps the full
+            // header width. Stop is outlined in the card's own "on" colour:
+            // no red-on-teal; error colour stays reserved for errors.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!isError) {
+                    if (armed) {
+                        Text(
+                            "$sleepRemainingMin min",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = onCard,
+                        )
+                    }
+                    IconButton(onClick = { timerOpen = true }) {
+                        TimerIcon(
+                            tint = onCard,
+                            contentDescription = if (armed) {
+                                "Sleep timer, $sleepRemainingMin minutes left"
+                            } else {
+                                "Sleep timer"
+                            },
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
+                if (isError) {
+                    TextButton(
+                        onClick = onDismissError,
+                        colors = ButtonDefaults.textButtonColors(contentColor = onCard),
+                    ) { Text("Dismiss") }
+                } else {
+                    OutlinedButton(
+                        onClick = onStopAll,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = onCard),
+                        border = BorderStroke(1.dp, onCard),
+                    ) {
+                        StopIcon(modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Stop all")
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun SleepTimerDialog(
+    selectedMinutes: Int,
+    remainingMin: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var choice by rememberSaveable { mutableStateOf(selectedMinutes) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sleep timer") },
+        text = {
+            Column {
+                Text(
+                    if (selectedMinutes > 0) {
+                        "Casting stops in $remainingMin min."
+                    } else {
+                        "Stop casting automatically after:"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                for (m in listOf(0, 15, 30, 45, 60, 90)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .selectable(
+                                selected = choice == m,
+                                role = Role.RadioButton,
+                                onClick = { choice = m },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = choice == m, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            if (m == 0) "Off" else "$m min",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSelect(choice); onDismiss() }) { Text("Set") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /** Little bars dancing while audio is audible; resting still when silent. */
 @Composable
 internal fun EqualizerBars(animate: Boolean = true) {
-    if (animate) AnimatedBars() else RestingBars()
+    if (animate && !rememberReduceMotion()) AnimatedBars() else RestingBars()
+}
+
+/** True when the user turned system animations off (reduce motion). */
+@Composable
+internal fun rememberReduceMotion(): Boolean {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    return remember {
+        android.provider.Settings.Global.getFloat(
+            ctx.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        ) == 0f
+    }
 }
 
 @Composable
@@ -368,19 +496,19 @@ private fun AnimatedBars() {
                     .width(4.dp)
                     .height((6 + 14 * f).dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(MaterialTheme.colorScheme.primary),
+                    .background(MaterialTheme.colorScheme.onPrimaryContainer),
             )
         }
     }
 }
 
 @Composable
-private fun EmptySpeakersCard(scanning: Boolean) {
+private fun EmptySpeakersCard(scanning: Boolean, onRescan: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ),
     ) {
         Column(
@@ -405,13 +533,19 @@ private fun EmptySpeakersCard(scanning: Boolean) {
             Text(
                 if (scanning) "Looking for speakers…" else "No speakers found",
                 style = MaterialTheme.typography.titleMedium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 "Make sure the speaker is on and on the same Wi-Fi as this phone.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
+            if (!scanning) {
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = onRescan) { Text("Scan again") }
+            }
         }
     }
 }
@@ -419,9 +553,8 @@ private fun EmptySpeakersCard(scanning: Boolean) {
 @Composable
 private fun ReconnectCard(speaker: Speaker, onCast: () -> Unit) {
     Card(
-        onClick = onCast,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer,
         ),
@@ -441,10 +574,12 @@ private fun ReconnectCard(speaker: Speaker, onCast: () -> Unit) {
                 Text(
                     speaker.name,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                 )
             }
-            Button(onClick = onCast) { Text("Cast") }
+            Button(
+                onClick = onCast,
+                modifier = Modifier.semantics { contentDescription = "Cast to ${speaker.name}" },
+            ) { Text("Cast") }
         }
     }
 }
@@ -457,18 +592,21 @@ private fun IpConnectCard(
     onPortChange: (String) -> Unit,
     onConnect: () -> Unit,
 ) {
+    val hostTrim = hostInput.trim()
+    val hostBad = hostTrim.isNotEmpty() && !isValidHost(hostTrim)
+    val portBad = portInput.isNotEmpty() && (portInput.toIntOrNull()?.let { it in 1..65535 } != true)
+    val canConnect = hostTrim.isNotEmpty() && !hostBad && !portBad
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ),
     ) {
         Column(Modifier.padding(16.dp)) {
             Text(
                 "Connect by IP (AirPlay)",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
             )
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -477,6 +615,10 @@ private fun IpConnectCard(
                     onValueChange = onHostChange,
                     label = { Text("Speaker IP") },
                     placeholder = { Text("10.0.0.148") },
+                    isError = hostBad,
+                    supportingText = if (hostBad) {
+                        { Text("Enter an IP address or host name") }
+                    } else null,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
@@ -489,18 +631,36 @@ private fun IpConnectCard(
                     value = portInput,
                     onValueChange = onPortChange,
                     label = { Text("Port") },
+                    isError = portBad,
+                    supportingText = if (portBad) {
+                        { Text("1–65535") }
+                    } else null,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Number,
                         imeAction = ImeAction.Done,
                     ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (canConnect) onConnect() },
+                    ),
                     modifier = Modifier.weight(1f),
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = onConnect,
+                enabled = canConnect,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text("Connect")
             }
         }
     }
+}
+
+/** IPv4 address or a plain host name (letters, digits, dots, hyphens). */
+private fun isValidHost(h: String): Boolean {
+    val ipv4 = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""").matchEntire(h)
+    if (ipv4 != null) return ipv4.groupValues.drop(1).all { it.toInt() in 0..255 }
+    return Regex("""^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$""").matches(h)
 }

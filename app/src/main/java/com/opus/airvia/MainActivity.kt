@@ -121,6 +121,7 @@ class MainActivity : ComponentActivity() {
     private var hostInput by mutableStateOf("")
     private var portInput by mutableStateOf("7000")
     private var sleepMinutes by mutableStateOf(CastEngine.sleepMinutes)
+    private var sleepRemainingMin by mutableStateOf(0)
     private var lastSpeaker by mutableStateOf<Speaker?>(null)
     private var eqGains by mutableStateOf(DoubleArray(DspProcessor.BAND_COUNT))
     private var eqPreamp by mutableStateOf(0.0)
@@ -436,6 +437,7 @@ class MainActivity : ComponentActivity() {
         castState = CastEngine.state
         castError = CastEngine.lastError
         sleepMinutes = CastEngine.sleepMinutes
+        sleepRemainingMin = CastEngine.sleepRemainingMinutes()
         val sessions = CastEngine.snapshot()
         activeSpeakers = sessions.map { it.speaker }
         sessionStates = sessions.associate { it.speaker.key to it.state }
@@ -653,6 +655,9 @@ class MainActivity : ComponentActivity() {
                         },
                         lastSpeaker = lastSpeaker,
                         nowPlaying = nowPlaying,
+                        sleepMinutes = sleepMinutes,
+                        sleepRemainingMin = sleepRemainingMin,
+                        onSleepTimer = { CastEngine.setSleepTimer(it); syncFromEngine() },
                     )
                     1 -> TuneScreen(
                         eqGains = eqGains,
@@ -693,9 +698,6 @@ class MainActivity : ComponentActivity() {
                             devMode = on
                             Prefs.saveDevMode(this@MainActivity, on)
                         },
-                        sleepMinutes = sleepMinutes,
-                        onSleepTimer = { CastEngine.setSleepTimer(it) },
-                        castActive = castState != CastEngine.State.IDLE,
                         onOpenLogs = {
                             logLines = LogBus.snapshot()
                             showLogs = true

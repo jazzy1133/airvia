@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +21,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,12 +48,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
@@ -81,39 +83,24 @@ fun SpeakerCard(
 ) {
     val connecting = status.kind == StatusKind.CONNECTING
     var menuOpen by rememberSaveable { mutableStateOf(false) }
-    // User mode: roomier card, soft gradient behind the active speaker.
-    val shape = RoundedCornerShape(if (devMode) 20.dp else 24.dp)
-    val glow = !devMode && active
-    val container = if (glow) {
-        Color.Transparent
-    } else if (active) {
+    val shape = MaterialTheme.shapes.extraLarge
+    val container = if (active) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
-        MaterialTheme.colorScheme.surfaceVariant
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    // Card(onClick) gives proper button semantics, ripple and a11y action;
-    // disabled colors match so the active card doesn't look dimmed.
+    // Not clickable as a whole: the Cast / Stop buttons inside are the one
+    // action (M3: a single action per card, no nested click targets).
     Card(
-        onClick = onCast,
-        enabled = !active,
-        modifier = Modifier
-            .fillMaxWidth()
-            .let {
-                if (glow) it.background(
-                    Brush.verticalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.surfaceVariant,
-                        ),
-                    ),
-                    shape,
-                ) else it
-            },
+        modifier = Modifier.fillMaxWidth(),
         shape = shape,
         colors = CardDefaults.cardColors(
             containerColor = container,
-            disabledContainerColor = container,
-            disabledContentColor = MaterialTheme.colorScheme.onSurface,
+            contentColor = if (active) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
         ),
     ) {
         Column(Modifier.padding(if (devMode) 16.dp else 20.dp)) {
@@ -130,7 +117,6 @@ fun SpeakerCard(
                     Text(
                         speaker.name,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
                     )
                     if (!devMode && status.kind == StatusKind.CONNECTED) {
                         // ✓ AirPlay 2: connection state and live protocol in one pill.
@@ -153,8 +139,14 @@ fun SpeakerCard(
                     connecting -> CircularProgressIndicator(
                         modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp,
                     )
-                    active -> TextButton(onClick = onStop) { Text("Stop") }
-                    else -> Button(onClick = onCast) {
+                    active -> TextButton(
+                        onClick = onStop,
+                        modifier = Modifier.semantics { contentDescription = "Stop ${speaker.name}" },
+                    ) { Text("Stop") }
+                    else -> Button(
+                        onClick = onCast,
+                        modifier = Modifier.semantics { contentDescription = "Cast to ${speaker.name}" },
+                    ) {
                         Icon(
                             Icons.Filled.PlayArrow, contentDescription = null,
                             modifier = Modifier.size(18.dp),
@@ -203,12 +195,15 @@ fun SpeakerCard(
                     // speaker only; the track keeps playing. Muted = red.
                     // 48 dp minimum touch target (Material guideline).
                     IconButton(onClick = onMute, modifier = Modifier.size(48.dp)) {
-                        VolumeDownIcon(
-                            contentDescription =
-                                if (muted) "Unmute ${speaker.name}" else "Mute ${speaker.name}",
-                            tint = if (muted) MaterialTheme.colorScheme.error
-                            else LocalContentColor.current,
-                        )
+                        val muteLabel = if (muted) "Unmute ${speaker.name}" else "Mute ${speaker.name}"
+                        if (muted) {
+                            VolumeOffIcon(
+                                contentDescription = muteLabel,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        } else {
+                            VolumeDownIcon(contentDescription = muteLabel)
+                        }
                     }
                     // Local drag state (1.3.1): while the finger is down the
                     // slider renders the FINGER's value, not the engine-polled
@@ -282,9 +277,9 @@ fun StatusChip(
     val sc = LocalStatusColors.current
     val cs = MaterialTheme.colorScheme
     val (container, content) = when (status.kind) {
-        StatusKind.CONNECTED -> sc.successContainer to sc.success
+        StatusKind.CONNECTED -> sc.successContainer to sc.onSuccessContainer
         StatusKind.CONNECTING, StatusKind.RECONNECTING, StatusKind.NEEDS_PIN ->
-            sc.warningContainer to sc.warning
+            sc.warningContainer to sc.onWarningContainer
         StatusKind.CONSENT_DENIED, StatusKind.FAILED ->
             cs.errorContainer to cs.onErrorContainer
         StatusKind.IDLE -> Color.Transparent to cs.onSurfaceVariant
@@ -306,7 +301,8 @@ fun StatusChip(
                 .let {
                     if (onClick != null) it.clickable(role = Role.Button) { onClick() } else it
                 }
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .heightIn(min = 32.dp)
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (spinner) {
@@ -335,7 +331,8 @@ fun StatusChip(
     }
 }
 
-/** The single per-speaker menu: sound options and connection options. */
+/** The single per-speaker menu: short actions only; the connection
+ *  choice opens a radio dialog (M3 menus are for actions, not settings). */
 @Composable
 private fun SpeakerMenu(
     expanded: Boolean,
@@ -351,14 +348,26 @@ private fun SpeakerMenu(
     onDoctor: () -> Unit,
 ) {
     val airplay = speaker.kind == SpeakerKind.AIRPLAY
+    var connectionOpen by rememberSaveable { mutableStateOf(false) }
+    if (connectionOpen) {
+        ConnectionDialog(
+            selected = protocolPref,
+            hasPairing = hasPairing,
+            onSelect = onProtocolPref,
+            onDismiss = { connectionOpen = false },
+        )
+    }
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(
-            text = { Text("Speaker options (EQ, delay, max volume)") },
+            text = { Text("Speaker options") },
             onClick = { onDismiss(); onSpeakerOptions() },
         )
         if (airplay) {
             DropdownMenuItem(
-                text = { Text(if (hasPairing) "Pair with PIN ✓ (saved)" else "Pair with PIN") },
+                text = { Text("Pair with PIN") },
+                trailingIcon = if (hasPairing) {
+                    { Icon(Icons.Filled.Check, contentDescription = "Saved") }
+                } else null,
                 onClick = { onDismiss(); onPairWithPin() },
             )
             if (hasPairing) {
@@ -368,47 +377,9 @@ private fun SpeakerMenu(
                 )
             }
             DropdownMenuItem(
-                text = {
-                    Text(
-                        "Connection",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                onClick = {},
-                enabled = false,
+                text = { Text("Connection") },
+                onClick = { onDismiss(); connectionOpen = true },
             )
-            for (pref in ProtocolPref.values()) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            (if (pref == protocolPref) "✓ " else "    ") +
-                                when (pref) {
-                                    ProtocolPref.AUTO -> "Auto (recommended)"
-                                    ProtocolPref.AP2 -> "AirPlay 2 first"
-                                    ProtocolPref.RAOP -> "AirPlay 1 first"
-                                },
-                        )
-                    },
-                    onClick = { onDismiss(); onProtocolPref(pref) },
-                )
-            }
-            if (hasPairing) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            if (protocolPref == ProtocolPref.AUTO) {
-                                "PIN pairing saved — Auto uses AirPlay 2 (verified) first"
-                            } else {
-                                "Your choice connects first; the saved pairing is the AirPlay 2 fallback"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    onClick = {},
-                    enabled = false,
-                )
-            }
         }
         if (airplay && devMode) {
             DropdownMenuItem(
@@ -417,4 +388,62 @@ private fun SpeakerMenu(
             )
         }
     }
+}
+
+@Composable
+private fun ConnectionDialog(
+    selected: ProtocolPref,
+    hasPairing: Boolean,
+    onSelect: (ProtocolPref) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var choice by rememberSaveable { mutableStateOf(selected) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Connection") },
+        text = {
+            Column {
+                for (pref in ProtocolPref.values()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .selectable(
+                                selected = choice == pref,
+                                role = Role.RadioButton,
+                                onClick = { choice = pref },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = choice == pref, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            when (pref) {
+                                ProtocolPref.AUTO -> "Auto (recommended)"
+                                ProtocolPref.AP2 -> "AirPlay 2 first"
+                                ProtocolPref.RAOP -> "AirPlay 1 first"
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                }
+                if (hasPairing) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (choice == ProtocolPref.AUTO) {
+                            "PIN pairing saved — Auto uses AirPlay 2 (verified) first."
+                        } else {
+                            "Your choice connects first; the saved pairing is the AirPlay 2 fallback."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSelect(choice); onDismiss() }) { Text("Set") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

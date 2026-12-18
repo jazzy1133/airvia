@@ -332,6 +332,14 @@ object CastEngine {
         )
     }
 
+    /** Whole minutes left on the sleep timer (rounded up); 0 when off. */
+    fun sleepRemainingMinutes(): Int {
+        val dl = sleepDeadlineMs
+        if (dl <= 0) return 0
+        val left = dl - System.currentTimeMillis()
+        return if (left <= 0) 0 else ((left + 59_999) / 60_000).toInt()
+    }
+
     private fun watchdog(source: BroadcastCapture) {
         while (broadcast === source) {
             try {
