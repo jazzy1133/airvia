@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -125,6 +126,7 @@ fun SpeakerCard(
                             status = status,
                             devMode = false,
                             label = protocol?.takeIf { it.isNotEmpty() },
+                            compact = true,
                         )
                     }
                     subtitle(speaker, devMode, active, protocol, hasPairing)?.let {
@@ -135,27 +137,34 @@ fun SpeakerCard(
                         )
                     }
                 }
-                when {
-                    connecting -> CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp,
-                    )
-                    active -> TextButton(
-                        onClick = onStop,
-                        modifier = Modifier.semantics { contentDescription = "Stop ${speaker.name}" },
-                    ) { Text("Stop") }
-                    else -> Button(
-                        onClick = onCast,
-                        modifier = Modifier.semantics { contentDescription = "Cast to ${speaker.name}" },
-                    ) {
-                        Icon(
-                            Icons.Filled.PlayArrow, contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                // Same 14 dp shift as the menu button below, so the gap
+                // between them stays 20 dp and the pair hugs the card edge.
+                Box(Modifier.offset(x = 14.dp)) {
+                    when {
+                        connecting -> CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp,
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Cast")
+                        active -> TextButton(
+                            onClick = onStop,
+                            modifier = Modifier.semantics { contentDescription = "Stop ${speaker.name}" },
+                        ) { Text("Stop") }
+                        else -> Button(
+                            onClick = onCast,
+                            modifier = Modifier.semantics { contentDescription = "Cast to ${speaker.name}" },
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow, contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Cast")
+                        }
                     }
                 }
-                Box {
+                // Shift right so the dots align with the card's 20 dp content
+                // inset (the 48 dp target has ~12 dp of empty space inside);
+                // the target still sits within the card padding.
+                Box(Modifier.offset(x = 14.dp)) {
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(Icons.Filled.MoreVert, contentDescription = "Options for ${speaker.name}")
                     }
@@ -273,6 +282,7 @@ fun StatusChip(
     devMode: Boolean,
     onClick: (() -> Unit)? = null,
     label: String? = null,
+    compact: Boolean = false,
 ) {
     val sc = LocalStatusColors.current
     val cs = MaterialTheme.colorScheme
@@ -301,8 +311,8 @@ fun StatusChip(
                 .let {
                     if (onClick != null) it.clickable(role = Role.Button) { onClick() } else it
                 }
-                .heightIn(min = 32.dp)
-                .padding(horizontal = 12.dp),
+                .heightIn(min = if (compact) 22.dp else 32.dp)
+                .padding(horizontal = if (compact) 8.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (spinner) {
@@ -310,9 +320,9 @@ fun StatusChip(
                     modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = content,
                 )
             } else if (icon != null) {
-                Icon(icon, null, tint = content, modifier = Modifier.size(14.dp))
+                Icon(icon, null, tint = content, modifier = Modifier.size(if (compact) 12.dp else 14.dp))
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
             Text(
                 label ?: StatusResolver.userLabel(status.kind),
                 style = MaterialTheme.typography.labelMedium,

@@ -125,6 +125,7 @@ fun CastScreen(
                     },
                     onStopAll = onStopAll,
                     onDismissError = onStopAll,
+                    devMode = devMode,
                     audible = audible,
                     sleepMinutes = sleepMinutes,
                     sleepRemainingMin = sleepRemainingMin,
@@ -235,6 +236,7 @@ private fun NowCastingCard(
     activeSpeakers: List<Speaker>,
     protocols: Map<String, String>,
     error: String?,
+    devMode: Boolean,
     onStopAll: () -> Unit,
     onDismissError: () -> Unit,
     audible: Boolean,
@@ -308,7 +310,7 @@ private fun NowCastingCard(
                     Text(
                         activeSpeakers.joinToString("  ·  ") { sp ->
                             val proto = protocols[sp.key]
-                            if (proto.isNullOrEmpty()) sp.name else "${sp.name} ($proto)"
+                            if (!devMode || proto.isNullOrEmpty()) sp.name else "${sp.name} ($proto)"
                         }.ifEmpty { error ?: "" },
                         style = MaterialTheme.typography.bodyMedium,
                         color = onCard,
@@ -321,16 +323,6 @@ private fun NowCastingCard(
                     error,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-            if (!isError) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Each speaker has its own volume — use its card below. " +
-                        "While casting, the phone's side buttons step every " +
-                        "speaker together, even from the lock screen.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = onCard,
                 )
             }
             Spacer(Modifier.height(12.dp))
