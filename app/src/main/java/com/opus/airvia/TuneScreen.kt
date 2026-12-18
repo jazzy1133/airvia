@@ -62,6 +62,7 @@ fun TuneScreen(
     keyServiceStuck: Boolean = false,
     batteryExempt: Boolean = true,
     onBatteryExempt: () -> Unit = {},
+    onBatteryRevoke: () -> Unit = {},
     keyLeakAt: Long = 0L,
     keyRoutedAt: Long = 0L,
     onOpenKeyService: () -> Unit = {},
@@ -507,19 +508,31 @@ fun TuneScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (!batteryExempt) {
-                        Spacer(Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "Stops working after a while? Allow Airvia to run in the background.",
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Stops working after a while? Allow Airvia to run in the background.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (batteryExempt) "Allowed in background" else "Not allowed in background",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (batteryExempt) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        if (batteryExempt) {
+                            OutlinedButton(onClick = onBatteryRevoke) { Text("Revoke") }
+                        } else {
                             OutlinedButton(onClick = onBatteryExempt) { Text("Allow") }
                         }
                     }
