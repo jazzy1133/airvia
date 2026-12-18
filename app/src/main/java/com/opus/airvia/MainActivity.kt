@@ -712,6 +712,9 @@ class MainActivity : ComponentActivity() {
                         onBatteryExempt = {
                             VolumeKeyService.requestBatteryExemption(this@MainActivity)
                         },
+                        onBatteryRevoke = {
+                            VolumeKeyService.openBatterySettings(this@MainActivity)
+                        },
                         keyLeakAt = keyLeakAt,
                         keyRoutedAt = keyRoutedAt,
                         onOpenKeyService = {

@@ -285,6 +285,21 @@ class VolumeKeyService : AccessibilityService() {
             }
         }
 
+        /**
+         * Open the system "Battery optimization" list. Android gives apps no
+         * API to drop their own exemption; the user flips Airvia back to
+         * "Optimize" there.
+         */
+        fun openBatterySettings(ctx: Context) {
+            try {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            } catch (_: Exception) {
+            }
+        }
+
         fun isBatteryExempt(ctx: Context): Boolean = try {
             (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
                 .isIgnoringBatteryOptimizations(ctx.packageName)
