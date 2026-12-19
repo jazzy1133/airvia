@@ -108,8 +108,8 @@ object SpeakerDoctor {
             try {
                 val session = Ap2AudioSession(
                     sp.host, est.localIp, est.channel, est.k64,
-                    TonePcmSource(),
-                ) {}
+                    TonePcmSource(), onStreaming = {},
+                )
                 session.run()
                 steps += DoctorStep(
                     "Test tones",
@@ -137,9 +137,35 @@ object SpeakerDoctor {
 
     private fun raopToneStep(sp: Speaker): DoctorStep {
         val targetPort = sp.raopPort ?: sp.port
-        val conn = RaopConnection(sp.host, targetPort, NetUtil.localIp(), false)
+        // Same MFi gate as the engine path (1.3.11, issue #11;
+        // re-gated 1.3.17, issue #14): upfront only for AirPort
+        // et=4, otherwise /auth-setup only after an ANNOUNCE 403 —
+        // a tone test must behave exactly like a real cast.
+        val authMode = RaopConnection.authSetupMode(sp.raopEt ?: sp.et, sp.model)
+        // Legacy MFi AVR parity (1.3.18, issue #14 round 2): the
+        // gated session, exactly like a real cast; a legacy
+        // auth-setup failure retries once plain, also like the
+        // engine.
+        val legacy = RoutePolicy.legacyMfiAvr(
+            sp.features, sp.raopEt ?: sp.et, sp.model,
+        )
+        fun toneConn(legacySession: Boolean) = RaopConnection(
+            sp.host, targetPort, NetUtil.localIp(), false,
+            requiresMfiAuth = !legacySession &&
+                authMode == RaopConnection.AuthSetupMode.UPFRONT,
+            authSetupOn403 = !legacySession &&
+                authMode == RaopConnection.AuthSetupMode.ON_403,
+            legacyMfiSession = legacySession,
+        )
+        var conn = toneConn(legacy)
         return try {
-            conn.connect()
+            try {
+                conn.connect()
+            } catch (e: RaopConnection.LegacyAuthSetupFailed) {
+                try { conn.teardown() } catch (_: Exception) {}
+                conn = toneConn(false)
+                conn.connect()
+            }
             conn.pcmSource = ToneRaopSource()
             conn.startSender()
             // ToneRaopSource exhausts itself; give the sender time to

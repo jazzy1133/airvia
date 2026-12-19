@@ -81,6 +81,20 @@ class MainActivity : ComponentActivity() {
     private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
     private var hiRes by mutableStateOf(false)
     private var autoReconnect by mutableStateOf(true)
+    // Chromecast fix toggles (1.3.9, issue #9) — Tune-tab switches.
+    private var castFixEndZombie by mutableStateOf(true)
+    private var castFixWaitForClient by mutableStateOf(true)
+    private var castFixAsyncInit by mutableStateOf(true)
+    private var castFixDedupeByDeviceId by mutableStateOf(true)
+    private var castFixStandingDiscovery by mutableStateOf(true)
+    private var castFixMainHopTimeout by mutableStateOf(true)
+    // Mid-session PTP watchdog (1.3.13) — Tune-tab switch.
+    private var ptpWatchdog by mutableStateOf(true)
+    // Volume-session re-rank (1.3.15, issue #11) — Tune-tab switch.
+    private var volumeReRank by mutableStateOf(true)
+    // Follow speaker address changes (1.3.18, issue #11) — Tune-tab
+    // switch over the live re-resolve swap + moved-device eviction.
+    private var followAddressChanges by mutableStateOf(true)
     private var protocolPrefs by mutableStateOf<Map<String, ProtocolPref>>(emptyMap())
     private var pairings by mutableStateOf<Map<String, Boolean>>(emptyMap())
     private var optionsSpeaker by mutableStateOf<Speaker?>(null)
@@ -123,9 +137,13 @@ class MainActivity : ComponentActivity() {
     private var installedApps by mutableStateOf<List<AppEntry>>(emptyList())
     private var selectedApps by mutableStateOf<Set<String>>(emptySet())
     private var placeholderMeta by mutableStateOf(true)
+    // Per-speaker lip-sync trim (1.3.17, issue #8), keyed by
+    // Speaker.key; refreshed from Prefs when the Tune tab shows.
+    private var lipSyncValues by mutableStateOf<Map<String, Int>>(emptyMap())
 
     // HAP PIN prompt (driven by PinRequestBus from the engine thread).
     private var pinPromptSpeaker by mutableStateOf<String?>(null)
+    private var pinPromptPurpose by mutableStateOf<PinRequestBus.PinPurpose?>(null)
     private var pinText by mutableStateOf("")
 
     private var discovery: SpeakerDiscovery? = null
@@ -174,6 +192,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLogAndroid.init(this)
         PhoneSilencer.healIfStale(this)
         Prefs.loadEq(this)
         eqGains = Prefs.eqGains(this)
@@ -183,12 +202,35 @@ class MainActivity : ComponentActivity() {
         themeMode = themeModeOf(this)
         hiRes = Prefs.hiRes48k(this)
         autoReconnect = Prefs.autoReconnect(this)
+        castFixEndZombie = Prefs.castFixEndZombie(this)
+        castFixWaitForClient = Prefs.castFixWaitForClient(this)
+        castFixAsyncInit = Prefs.castFixAsyncInit(this)
+        castFixDedupeByDeviceId = Prefs.castFixDedupeByDeviceId(this)
+        castFixStandingDiscovery = Prefs.castFixStandingDiscovery(this)
+        castFixMainHopTimeout = Prefs.castFixMainHopTimeout(this)
+        ptpWatchdog = Prefs.ptpWatchdog(this)
+        volumeReRank = Prefs.volumeReRank(this)
+        followAddressChanges = Prefs.followAddressChanges(this)
+        // 1.3.13: fix the PTP clock identity from the stable sender
+        // identity now, so the doctor path (which runs without the
+        // cast service) gets the deterministic clock ID too.
+        try {
+            com.opus.airvia.ap2.PtpMaster.setSenderIdentity(
+                Prefs.controllerIdentity(this).identifier,
+            )
+        } catch (_: Exception) {
+        }
         handleAutoCastIntent(intent)
         showSplash = !splashShownThisProcess
         CastEngine.addListener(engineListener)
-        discovery = SpeakerDiscovery(this) { found ->
-            airplaySpeakers = found
-        }
+        discovery = SpeakerDiscovery(
+            this,
+            onChanged = { found ->
+                airplaySpeakers = found
+                healLastSpeaker(found)
+            },
+            followAddressChanges = { Prefs.followAddressChanges(this) },
+        )
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -206,10 +248,12 @@ class MainActivity : ComponentActivity() {
                         syncFromEngine()
                         nowPlaying = NowPlaying.current
                         pinPromptSpeaker = PinRequestBus.pendingSpeaker
+                        pinPromptPurpose = PinRequestBus.pendingPurpose
                         if (pinPromptSpeaker == null && pinText.isNotEmpty()) {
                             pinText = ""
                         }
                         if (tab == 2) logLines = LogBus.snapshot()
+                        if (tab == 1) refreshLipSyncValues()
                         resolvePendingAutoCast()
                         refreshProtocolPrefs()
                         delay(400)
@@ -256,9 +300,13 @@ class MainActivity : ComponentActivity() {
             pendingAutoCast = null
             return
         }
-        val all = airplaySpeakers + dlnaSpeakers + castSpeakers +
-            listOfNotNull(lastSpeaker)
-        val match = all.firstOrNull { AutomationIntents.matches(it, q) }
+        // Prefer a live discovery match over the remembered
+        // speaker (1.3.18, issue #11): the remembered address may
+        // be stale after a DHCP move; beginCast re-resolves either
+        // way, but the live object is the proven endpoint.
+        val live = airplaySpeakers + dlnaSpeakers + castSpeakers
+        val match = live.firstOrNull { AutomationIntents.matches(it, q) }
+            ?: lastSpeaker?.takeIf { AutomationIntents.matches(it, q) }
         if (match != null) {
             pendingAutoCast = null
             LogBus.log("[ui] automation cast -> '${match.name}'")
@@ -360,6 +408,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 1.3.15 diagnostics (round-2 research §7.1): log foreground
+        // transitions so the next tester log shows exactly when the
+        // user is in Airvia vs another app — no reconstruction.
+        LogBus.log("[app] foreground")
         scanning = true
         lastSpeaker = Prefs.lastSpeaker(this)
         metaAccessGranted = NowPlaying.accessGranted(this)
@@ -371,6 +423,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        // 1.3.15 diagnostics (round-2 research §7.1): see onResume.
+        LogBus.log("[app] background")
         scanning = false
         mainHandler.removeCallbacks(zeroResultsRecheck)
         discovery?.stop()
@@ -392,6 +446,26 @@ class MainActivity : ComponentActivity() {
         sessionVolumes = sessions.associate { it.speaker.key to it.volumePct }
         sessionProtocols = sessions.associate { it.speaker.key to it.protocol }
         sessionMuted = sessions.associate { it.speaker.key to it.muted }
+    }
+
+    /**
+     * Speakers the lip-sync sliders cover (1.3.17, issue #8):
+     * discovered AirPlay speakers plus any currently casting (so a
+     * slider never vanishes mid-cast when discovery drops the
+     * speaker), deduped by key, name-sorted.
+     */
+    private fun lipSyncSpeakers(): List<Speaker> =
+        (airplaySpeakers + activeSpeakers)
+            .filter { it.kind == SpeakerKind.AIRPLAY }
+            .distinctBy { it.key }
+            .sortedBy { it.name.lowercase() }
+
+    /** Reload persisted lip-sync values for the Tune tab sliders. */
+    private fun refreshLipSyncValues() {
+        val speakers = lipSyncSpeakers()
+        if (speakers.isEmpty()) return
+        val loaded = speakers.associate { it.key to Prefs.lipSyncMs(this, it) }
+        if (loaded != lipSyncValues) lipSyncValues = loaded
     }
 
     // ------------------------------------------------------------------
@@ -651,6 +725,61 @@ class MainActivity : ComponentActivity() {
                             autoReconnect = enabled
                             Prefs.saveAutoReconnect(this@MainActivity, enabled)
                         },
+                        castFixEndZombie = castFixEndZombie,
+                        onCastFixEndZombie = { enabled ->
+                            castFixEndZombie = enabled
+                            Prefs.saveCastFixEndZombie(this@MainActivity, enabled)
+                        },
+                        castFixWaitForClient = castFixWaitForClient,
+                        onCastFixWaitForClient = { enabled ->
+                            castFixWaitForClient = enabled
+                            Prefs.saveCastFixWaitForClient(this@MainActivity, enabled)
+                        },
+                        castFixAsyncInit = castFixAsyncInit,
+                        onCastFixAsyncInit = { enabled ->
+                            castFixAsyncInit = enabled
+                            Prefs.saveCastFixAsyncInit(this@MainActivity, enabled)
+                        },
+                        castFixDedupeByDeviceId = castFixDedupeByDeviceId,
+                        onCastFixDedupeByDeviceId = { enabled ->
+                            castFixDedupeByDeviceId = enabled
+                            Prefs.saveCastFixDedupeByDeviceId(this@MainActivity, enabled)
+                        },
+                        castFixStandingDiscovery = castFixStandingDiscovery,
+                        onCastFixStandingDiscovery = { enabled ->
+                            castFixStandingDiscovery = enabled
+                            Prefs.saveCastFixStandingDiscovery(this@MainActivity, enabled)
+                        },
+                        castFixMainHopTimeout = castFixMainHopTimeout,
+                        onCastFixMainHopTimeout = { enabled ->
+                            castFixMainHopTimeout = enabled
+                            Prefs.saveCastFixMainHopTimeout(this@MainActivity, enabled)
+                        },
+                        ptpWatchdog = ptpWatchdog,
+                        onPtpWatchdog = { enabled ->
+                            ptpWatchdog = enabled
+                            Prefs.savePtpWatchdog(this@MainActivity, enabled)
+                        },
+                        volumeReRank = volumeReRank,
+                        onVolumeReRank = { enabled ->
+                            volumeReRank = enabled
+                            Prefs.saveVolumeReRank(this@MainActivity, enabled)
+                        },
+                        followAddressChanges = followAddressChanges,
+                        onFollowAddressChanges = { enabled ->
+                            followAddressChanges = enabled
+                            Prefs.saveFollowAddressChanges(
+                                this@MainActivity, enabled,
+                            )
+                        },
+                        lipSyncSpeakers = lipSyncSpeakers(),
+                        lipSyncValues = lipSyncValues,
+                        onLipSyncChange = { sp, ms ->
+                            val clamped = LipSync.clamp(ms)
+                            lipSyncValues = lipSyncValues + (sp.key to clamped)
+                            Prefs.saveLipSyncMs(this@MainActivity, sp, clamped)
+                            CastEngine.setDelay(sp, clamped)
+                        },
                         updateStatus = updateStatus,
                         onCheckUpdates = { maybeCheckUpdates(force = true) },
                     )
@@ -858,15 +987,25 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun PinPromptDialog() {
         val speakerName = pinPromptSpeaker ?: return
+        // 1.3.16 (issue #13): the RAOP Digest prompt must not reuse
+        // the HAP copy — nothing is paired and nothing is remembered
+        // for RAOP; the code is used for this session only.
+        val isRaop = pinPromptPurpose == PinRequestBus.PinPurpose.RAOP
         AlertDialog(
             onDismissRequest = { PinRequestBus.submit(null) },
             title = { Text("Enter the code on $speakerName") },
             text = {
                 Column {
                     Text(
-                        "$speakerName is showing a pairing code. Enter it " +
-                            "here to pair — you only do this once; Airvia " +
-                            "remembers the pairing.",
+                        if (isRaop) {
+                            "$speakerName is showing a code. Enter it " +
+                                "here to play audio on it. The code is " +
+                                "used for this session only and is not saved."
+                        } else {
+                            "$speakerName is showing a pairing code. Enter it " +
+                                "here to pair — you only do this once; Airvia " +
+                                "remembers the pairing."
+                        },
                     )
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
@@ -886,7 +1025,7 @@ class MainActivity : ComponentActivity() {
                 Button(
                     onClick = { PinRequestBus.submit(pinText.ifBlank { null }) },
                     enabled = pinText.length >= 4,
-                ) { Text("Pair") }
+                ) { Text(if (isRaop) "Play" else "Pair") }
             },
             dismissButton = {
                 TextButton(onClick = { PinRequestBus.submit(null) }) { Text("Cancel") }
@@ -899,7 +1038,104 @@ class MainActivity : ComponentActivity() {
     // further speakers ride the already-running capture, no new consent.
     // ------------------------------------------------------------------
 
-    private fun beginCast(sp: Speaker) {
+    /**
+     * Heal the reconnect card against live discovery (1.3.18,
+     * issue #11 A2): if the remembered speaker resolves to a live
+     * entry at a different address (DHCP move), replace + persist
+     * it so "Jump back in" shows the live address before any tap —
+     * and so automation direct-start, which has no discovery
+     * snapshot, is healed once the UI has run post-move.
+     */
+    private fun healLastSpeaker(found: List<Speaker>) {
+        if (!Prefs.followAddressChanges(this)) return
+        val remembered = lastSpeaker ?: return
+        val live = resolveLiveSpeaker(remembered, found)
+        if (live === remembered) return
+        val moved = live.host != remembered.host || live.port != remembered.port
+        val identityGained =
+            (remembered.deviceId == null && live.deviceId != null) ||
+                (remembered.pi == null && live.pi != null)
+        if (!moved && !identityGained) return
+        if (moved) {
+            LogBus.log(
+                "[ui] remembered '${remembered.name}' moved " +
+                    "${remembered.host} -> ${live.host} " +
+                    "(deviceid ${live.deviceId}) — using live address",
+            )
+        }
+        lastSpeaker = live
+        Prefs.saveLastSpeaker(this, live)
+    }
+
+    /**
+     * Resolve a tapped/remembered speaker to its live discovery
+     * object (1.3.18, issue #11 A2), filling any field the live
+     * entry lacks from the tapped one. Toggle OFF keeps today's
+     * behaviour exactly (the 1.3.12/1.3.13 et/features copy).
+     */
+    private fun resolveForCast(sp: Speaker): Speaker {
+        if (!Prefs.followAddressChanges(this) ||
+            sp.kind != SpeakerKind.AIRPLAY
+        ) {
+            // 1.3.12 (issue #11): re-resolve `et` from the live
+            // discovery snapshot when the speaker's is null — a
+            // remembered speaker saved before `et` was persisted
+            // would otherwise miss the RAOP MFi auth-setup gate.
+            if (sp.et == null && sp.raopEt == null) {
+                val live = airplaySpeakers.firstOrNull {
+                    it.key == sp.key || (it.host == sp.host && it.name == sp.name)
+                }
+                if (live != null) {
+                    sp.et = live.et
+                    sp.raopEt = live.raopEt
+                    if (live.raopPort != null) sp.raopPort = live.raopPort
+                }
+            }
+            // 1.3.13: same re-resolve for `features`/`model`.
+            if (sp.features == null || sp.model == null ||
+                sp.pw == null || sp.sf == null || sp.flags == null
+            ) {
+                val live = airplaySpeakers.firstOrNull {
+                    it.key == sp.key || (it.host == sp.host && it.name == sp.name)
+                }
+                if (live != null) {
+                    if (sp.features == null) sp.features = live.features
+                    if (sp.model == null) sp.model = live.model
+                    if (sp.pw == null) sp.pw = live.pw
+                    if (sp.sf == null) sp.sf = live.sf
+                    if (sp.flags == null) sp.flags = live.flags
+                }
+            }
+            return sp
+        }
+        val live = resolveLiveSpeaker(sp, airplaySpeakers)
+        if (live === sp) return sp
+        // Fill gaps on the live object from the tapped one (a
+        // remembered speaker may carry et/features the freshest
+        // resolve has not re-captured yet).
+        if (live.et == null) live.et = sp.et
+        if (live.raopEt == null) live.raopEt = sp.raopEt
+        if (live.raopPort == null) live.raopPort = sp.raopPort
+        if (live.features == null) live.features = sp.features
+        if (live.model == null) live.model = sp.model
+        if (live.pw == null) live.pw = sp.pw
+        if (live.sf == null) live.sf = sp.sf
+        if (live.flags == null) live.flags = sp.flags
+        if (live.deviceId == null) live.deviceId = sp.deviceId
+        if (live.pi == null) live.pi = sp.pi
+        if (live.host != sp.host || live.port != sp.port) {
+            LogBus.log(
+                "[ui] '${sp.name}' moved ${sp.host} -> ${live.host} " +
+                    "(deviceid ${live.deviceId}) — using live address",
+            )
+            Prefs.saveLastSpeaker(this, live)
+            if (lastSpeaker?.name == sp.name) lastSpeaker = live
+        }
+        return live
+    }
+
+    private fun beginCast(tapped: Speaker) {
+        val sp = resolveForCast(tapped)
         if (CastEngine.sessionFor(sp) != null) return
         if (CastEngine.hasLiveSource) {
             try {
@@ -924,7 +1160,8 @@ class MainActivity : ComponentActivity() {
      * this speaker on its next connect (for receivers that accept the
      * regular pairing silently but never play — e.g. a Mac).
      */
-    private fun pairWithPin(sp: Speaker) {
+    private fun pairWithPin(tapped: Speaker) {
+        val sp = resolveForCast(tapped)
         CastEngine.requestForcePin(sp)
         if (CastEngine.sessionFor(sp) != null) {
             CastEngine.stopSpeaker(sp)

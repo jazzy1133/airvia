@@ -56,6 +56,16 @@ object Diagnostics {
         }
         sb.append("\n--- log ---\n")
         sb.append(LogBus.snapshot().joinToString("\n"))
+        // A crash saved by a previous process (1.3.17) rides along
+        // with the shared bundle — the in-memory log above only
+        // covers this launch.
+        try {
+            CrashLog.lastCrashText()?.let { crash ->
+                sb.append("\n\n--- previous crash (saved) ---\n")
+                sb.append(crash)
+            }
+        } catch (_: Exception) {
+        }
         return sb.toString()
     }
 
