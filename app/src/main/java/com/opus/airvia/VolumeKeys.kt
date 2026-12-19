@@ -108,13 +108,9 @@ object VolumeKeys {
                 MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS,
         )
         s.setCallback(object : MediaSession.Callback() {
-            override fun onPause() {
-                stopHandler?.invoke()
-            }
+            override fun onPause() = handleTransportStop("pause")
 
-            override fun onStop() {
-                stopHandler?.invoke()
-            }
+            override fun onStop() = handleTransportStop("stop")
         })
         provider = vp
         session = s
@@ -154,6 +150,33 @@ object VolumeKeys {
     /** Application context kept for [retake]; set by [init]. */
     @Volatile
     private var appContext: Context? = null
+
+    /**
+     * Pause/stop on the volume session. The system also sends these when
+     * another app starts playing (single-active-session arbitration), and
+     * that must not end the cast; see [PausePolicy].
+     */
+    private fun handleTransportStop(what: String) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val from = try {
+            session?.currentControllerInfo?.packageName
+        } catch (_: Exception) {
+            null
+        }
+        if (PausePolicy.isSystemArbitration(foreignAudioPlaying, foreignStartedAtMs, now)) {
+            LogBus.log(
+                "[volume] ignored $what from ${from ?: "?"} " +
+                    "(another app is playing; not a stop request)",
+            )
+            return
+        }
+        LogBus.log("[volume] $what from ${from ?: "?"} -> stopping cast")
+        stopHandler?.invoke()
+    }
+
+    /** Uptime of the last inactive->active edge of foreign audio, or null. */
+    @Volatile
+    private var foreignStartedAtMs: Long? = null
 
     /**
      * Foreign-audio probe (1.3.15, round-3 research §3.2): true while
@@ -207,12 +230,83 @@ object VolumeKeys {
         }
         if (playing != foreignAudioPlaying) {
             foreignAudioPlaying = playing
+            if (playing) foreignStartedAtMs = android.os.SystemClock.uptimeMillis()
+            if (!playing && casting &&
+                PausePolicy.pausedByPublish(
+                    publishedOverForeign, lastPublishAtMs,
+                    SystemClock.uptimeMillis(),
+                )
+            ) {
+                if (!publishBackedOff) {
+                    publishBackedOff = true
+                    LogBus.log(
+                        "[volume] other app stopped " +
+                            "${SystemClock.uptimeMillis() - lastPublishAtMs} ms " +
+                            "after our session state publish: this system " +
+                            "pauses other players on it; will not publish " +
+                            "while another app plays",
+                    )
+                }
+            }
+            if (!playing && casting) {
+                // Other app went quiet: claim the keys now, not at the
+                // next heartbeat.
+                main.post { assertRemote() }
+            }
             LogBus.log(
                 if (playing) "[volume] foreign audio playback active"
                 else "[volume] foreign audio playback inactive",
             )
         }
     }
+
+    /**
+     * Publish the session's "active" state. This is CONNECTING, not
+     * PLAYING (see [publishActive]): Android's session ranking treats
+     * both identically, but HyperOS/MIUI pauses another app's playback
+     * whenever a session publishes PLAYING. Measured on a Xiaomi 13 /
+     * HyperOS 3: PLAYING paused Yandex Music on every publish (cast start,
+     * each 4 s heartbeat, each re-rank); CONNECTING and BUFFERING never did.
+     *
+     * Safety net for OEMs that react to any active state: if a publish is
+     * seen to stop another app's playback ([PausePolicy.pausedByPublish]),
+     * stop publishing while another app plays and publish again once it is
+     * quiet. That is the old behaviour, so only affected devices pay for it.
+     */
+    private fun publishActiveUnlessBackedOff(s: MediaSession, tag: String): Boolean {
+        if (publishBackedOff && foreignAudioPlaying) {
+            if (!playingHeld) {
+                playingHeld = true
+                LogBus.log(
+                    "[volume] holding session state ($tag): publishing it " +
+                        "paused the other app earlier in this cast",
+                )
+            }
+            return false
+        }
+        if (playingHeld) {
+            playingHeld = false
+            LogBus.log("[volume] other app quiet: publishing session state ($tag)")
+        }
+        lastPublishAtMs = SystemClock.uptimeMillis()
+        publishedOverForeign = foreignAudioPlaying
+        publishActive(s)
+        return true
+    }
+
+    @Volatile
+    private var playingHeld = false
+
+    /** Set once a publish has been seen to stop another app (this cast). */
+    @Volatile
+    private var publishBackedOff = false
+
+    @Volatile
+    private var lastPublishAtMs: Long = -1
+
+    /** Was another app playing when we last published? */
+    @Volatile
+    private var publishedOverForeign = false
 
     /** Time (uptime ms) of the last session re-rank, or null. */
     @Volatile
@@ -231,10 +325,15 @@ object VolumeKeys {
      */
     private fun reRank(reason: String) {
         val s = session ?: return
+        // Backed-off (an earlier publish paused the other app): skip while
+        // it plays; see publishActiveUnlessBackedOff.
+        if (publishBackedOff && foreignAudioPlaying) return
+        lastPublishAtMs = SystemClock.uptimeMillis()
+        publishedOverForeign = foreignAudioPlaying
         try {
             provider?.setCurrentVolume(CastEngine.volumePct)
             publishPaused(s)
-            publishPlaying(s)
+            publishActive(s)
             lastReRankMs = SystemClock.uptimeMillis()
             LogBus.log(
                 "[volume] re-ranked session (PAUSED→PLAYING) " +
@@ -353,6 +452,8 @@ object VolumeKeys {
         val was = casting
         casting = active
         if (active && !was) {
+            publishBackedOff = false
+            playingHeld = false
             heartbeatCount = 0
             lastReRankMs = null
             main.removeCallbacks(heartbeat)
@@ -369,7 +470,7 @@ object VolumeKeys {
                     s.setPlaybackToRemote(vp)
                     remotePlayback = true
                     s.isActive = true
-                    publishPlaying(s)
+                    publishActiveUnlessBackedOff(s, "cast-start")
                     // 1.3.14 diagnostics (research §9.2).
                     logSessionState("cast-start")
                 } else {
@@ -433,7 +534,7 @@ object VolumeKeys {
             s.setPlaybackToRemote(vp)
             remotePlayback = true
             s.isActive = true
-            publishPlaying(s)
+            publishActiveUnlessBackedOff(s, "assert")
         } catch (_: Exception) {
         }
     }
@@ -467,10 +568,17 @@ object VolumeKeys {
         )
     }
 
-    private fun publishPlaying(s: MediaSession) {
+    /**
+     * The session's active state. AOSP moves a session to the top of the
+     * stack on a transition into PLAYING, BUFFERING or CONNECTING
+     * (MediaSessionRecord TRANSITION_PRIORITY_STATES) and counts all three
+     * as "active playback" for the default volume session, so CONNECTING
+     * ranks exactly like PLAYING. Speed 0: nothing plays locally.
+     */
+    private fun publishActive(s: MediaSession) {
         s.setPlaybackState(
             PlaybackState.Builder()
-                .setState(PlaybackState.STATE_PLAYING, 0L, 1.0f)
+                .setState(ACTIVE_STATE, 0L, 0.0f)
                 .setActions(
                     PlaybackState.ACTION_PAUSE or
                         PlaybackState.ACTION_STOP or
@@ -488,6 +596,8 @@ object VolumeKeys {
                 .build(),
         )
     }
+
+    private const val ACTIVE_STATE = PlaybackState.STATE_CONNECTING
 
     private fun publishStopped(s: MediaSession) {
         try {
