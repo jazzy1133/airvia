@@ -1,14 +1,21 @@
 package com.opus.airvia.raop
 
+import com.opus.airvia.LipSync
 import com.opus.airvia.LogBus
+import com.opus.airvia.ap2.AppleSenderHeaders
+import com.opus.airvia.ap2.X25519
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.random.Random
 
 /**
@@ -39,7 +46,69 @@ class RaopConnection(
      * the speaker didn't advertise gets the ANNOUNCE rejected with 406.
      */
     private val encryptAudio: Boolean = true,
+    /**
+     * Send POST /auth-setup UPFRONT (after OPTIONS, before ANNOUNCE).
+     * Since 1.3.17 (issue #14) the caller sets this only for the one
+     * class proven to need it upfront — AirPort receivers with et=4
+     * (pyatv/CenturyPlay gate; AirPort Express fw 7.8 403s ANNOUNCE
+     * without it) — byte-identical to the 1.3.12 behaviour for them,
+     * including continue-to-ANNOUNCE if the exchange fails. Every
+     * other et=4 receiver (Denon, Sonos RAOP) uses [authSetupOn403]
+     * instead: sending auth-setup upfront to a receiver that never
+     * answers it (Denon AVR-X1000) burned the full 12 s read timeout
+     * and continued on a possibly desynced socket. The name is kept
+     * from 1.3.11; the gate decision itself is [authSetupMode].
+     */
+    private val requiresMfiAuth: Boolean = false,
+    /**
+     * Supplies the RAOP Digest password (the code shown on the
+     * receiver's screen) when a 401 challenges us (1.3.16, issue
+     * #13). Null = no prompt available (e.g. the doctor path) — a
+     * 401 then fails exactly as before. Invoked at most once per
+     * connection: the password is cached in-memory for the session
+     * (never logged, never persisted) so later requests retry
+     * silently. Set by the caller (CastEngine.runRaop) from the
+     * RAOP-purpose PIN prompt.
+     */
+    private val passwordProvider: (() -> String?)? = null,
+    /**
+     * Send POST /auth-setup only if ANNOUNCE is refused with 403,
+     * then retry ANNOUNCE once (1.3.17, issue #14 — the
+     * pyatv/CenturyPlay pattern for non-AirPort et=4 receivers).
+     * A receiver that answers ANNOUNCE 200 never sees auth-setup at
+     * all. If the 403-triggered exchange itself fails or hangs, the
+     * attempt fails cleanly — never continue past it on the same
+     * socket (the desync that plausibly wedged the Denon). The 401
+     * Digest retry (1.3.16) composes after the ANNOUNCE retry,
+     * inside rtspExchange as before.
+     */
+    private val authSetupOn403: Boolean = false,
+    /**
+     * Legacy MFi AVR session (1.3.18, issue #14 round 2): only for
+     * the exact AirTunes/141.9 signature
+     * ([com.opus.airvia.RoutePolicy.legacyMfiAvr] — Denon AVR-X1000,
+     * Pioneer VSX-529), whose RECORD is never answered by any
+     * ack-gated sender (pyatv and libraop hang identically). The
+     * session shape mirrors the senders that work on this class
+     * (iTunes/AirMusic): POST /auth-setup as the very first request
+     * in iTunes form (no OPTIONS, no X-Apple-* headers), ANNOUNCE
+     * with a random Apple-Challenge and swapped o=/c=, rtptime
+     * bounded < 2^30, and audio+sync starting if RECORD is
+     * unanswered after ~2.5 s (a reader thread consumes the late
+     * ack so the RTSP stream stays in sync). Auth-setup hang/error
+     * throws [LegacyAuthSetupFailed] so the caller retries once
+     * with today's plain session on a fresh socket. Every
+     * non-gated receiver keeps today's bytes exactly.
+     */
+    private val legacyMfiSession: Boolean = false,
 ) {
+    /**
+     * The gated legacy auth-setup-first exchange hung or errored
+     * (1.3.18, issue #14 round 2): the socket is already closed;
+     * the caller retries once with a plain clear session on a
+     * fresh socket, never continuing desynced on this one.
+     */
+    class LegacyAuthSetupFailed(message: String) : Exception(message)
     /** Supplies decoded 44.1 kHz stereo 16-bit PCM frames. */
     interface PcmSource {
         /**
@@ -56,7 +125,10 @@ class RaopConnection(
     // to verify refreshLocalIpFromSocket().
     internal var rtsp: Socket? = null
     private var rtspReader: BufferedReader? = null
-    private val rtspLock = Any()
+    // ReentrantLock (not a monitor) since 1.3.18: the legacy
+    // RECORD reader thread holds it across the ack wait while the
+    // connect thread proceeds to start audio+sync.
+    private val rtspLock = ReentrantLock()
 
     // Queued control changes (volume / metadata). The setters used to
     // run a synchronous RTSP exchange on the caller's (main) thread —
@@ -69,6 +141,22 @@ class RaopConnection(
         java.util.concurrent.atomic.AtomicReference<Triple<String, String, String>?>(null)
     private var cseq = 0
     private val sessionId = Random.nextInt(1, Int.MAX_VALUE)
+    // Digest auth state (1.3.16, issue #13): per-connection only,
+    // never logged, never persisted. The password is cached after
+    // the first prompt so later requests in the same session retry
+    // silently; HA1 is keyed by realm (recomputed if the realm
+    // changes). authPromptAllowed is true during connect() and
+    // false after — the heartbeat thread must never prompt.
+    private var cachedPassword: String? = null
+    private var cachedHa1Realm: String? = null
+    private var cachedHa1: String? = null
+    // Winning Digest variant (1.3.19, issue #13 round 2): username
+    // + hex case that a 401 challenge accepted on this connection,
+    // so SETUP/RECORD/heartbeat reuse it instead of re-walking the
+    // variant ladder. Null until a variant succeeds.
+    private var cachedDigestUsername: String? = null
+    private var cachedDigestUppercase: Boolean? = null
+    @Volatile private var authPromptAllowed = true
     // Sender identity headers every classic RAOP sender (iTunes, lox-airplay-sender,
     // pyatv) puts on every RTSP request. The HomePod rejects handshakes missing them.
     private val dacpId: String = buildString {
@@ -115,12 +203,34 @@ class RaopConnection(
     @Volatile private var syncEpochNtp = 0L
     @Volatile private var syncEpochTs = 0
 
+    /**
+     * Per-speaker lip-sync trim (1.3.17, issue #8), ±500 ms: shifts
+     * the sync mapping so this receiver plays later (positive) or
+     * earlier (negative) — see [LipSync]. Read by the timing loop
+     * for every sync packet, so slider changes apply live within a
+     * second. 0 (default) leaves every sync packet byte-identical.
+     */
+    @Volatile
+    var delayMs: Int = 0
+        set(value) {
+            field = LipSync.clamp(value)
+        }
+
     private val running = AtomicBoolean(false)
     private val streaming = AtomicBoolean(false)
     private var senderThread: Thread? = null
     private var heartbeatThread: Thread? = null
-    private var timingThread: Thread? = null
+    private var timingResponderThread: Thread? = null
+    private var syncThread: Thread? = null
     private var retransmitThread: Thread? = null
+    private var recordReaderThread: Thread? = null
+
+    /** Legacy session: RECORD sent, ack not yet consumed (1.3.18). */
+    @Volatile private var legacyRecordAckPending = false
+
+    /** Legacy progress SET_PARAMETER queued until the RECORD ack
+     *  frees the RTSP lock (1.3.18, issue #14 round 2). */
+    private val pendingProgress = AtomicBoolean(false)
 
     /** Recent RTP packets by sequence number, for retransmit replies. */
     private val history = LinkedHashMap<Int, ByteArray>()
@@ -170,6 +280,25 @@ class RaopConnection(
         body: String? = null,
         contentType: String? = null,
     ): String {
+        val bytes = buildRtspRequestBytes(
+            method, uri, headers, body?.toByteArray(Charsets.UTF_8), contentType)
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    /**
+     * Byte-exact form of [buildRtspRequest]: the auth-setup body is
+     * binary (0x01 + 32 raw key bytes) and must not pass through a
+     * UTF-8 String round-trip. Internal so unit tests can verify the
+     * request bytes. The String form above delegates here, so both
+     * paths build identical heads.
+     */
+    internal fun buildRtspRequestBytes(
+        method: String,
+        uri: String,
+        headers: Map<String, String> = emptyMap(),
+        body: ByteArray? = null,
+        contentType: String? = null,
+    ): ByteArray {
         cseq++
         val sb = StringBuilder()
         sb.append(method).append(' ').append(uri).append(" RTSP/1.0\r\n")
@@ -179,18 +308,28 @@ class RaopConnection(
         sb.append("DACP-ID: ").append(dacpId).append("\r\n")
         sb.append("Active-Remote: ").append(activeRemote).append("\r\n")
         sb.append("Client-Instance: ").append(dacpId).append("\r\n")
+        // Sender identity real Apple senders put on every RTSP request
+        // (1.3.11, issue #11) — Sonos 403s handshakes without them.
+        // The gated legacy session (1.3.18, issue #14 round 2) drops
+        // the trio: no iTunes/AirFoil/libraop/OwnTone auth-setup
+        // carries it, and Airvia's 1.3.16 auth-setup with it was
+        // itself never answered by the Denon.
+        if (!legacyMfiSession) {
+            for ((k, v) in AppleSenderHeaders.headers(sessionId.toString())) {
+                sb.append(k).append(": ").append(v).append("\r\n")
+            }
+        }
         // The receiver assigns the session id in its SETUP response; never
         // send a Session header before that (a bogus one gets ANNOUNCE rejected).
         rtspSession?.let { sb.append("Session: ").append(it).append("\r\n") }
         for ((k, v) in headers) sb.append(k).append(": ").append(v).append("\r\n")
-        val bodyBytes = body?.toByteArray(Charsets.UTF_8)
-        if (bodyBytes != null) {
+        if (body != null) {
             if (contentType != null) sb.append("Content-Type: ").append(contentType).append("\r\n")
-            sb.append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+            sb.append("Content-Length: ").append(body.size).append("\r\n")
         }
         sb.append("\r\n")
-        val out = sb.toString().toByteArray(Charsets.UTF_8)
-        return String(if (bodyBytes != null) out + bodyBytes else out, Charsets.UTF_8)
+        val head = sb.toString().toByteArray(Charsets.UTF_8)
+        return if (body != null) head + body else head
     }
 
     /** Extract the receiver-assigned session id from a SETUP response. */
@@ -204,21 +343,245 @@ class RaopConnection(
         headers: Map<String, String> = emptyMap(),
         body: String? = null,
         contentType: String? = null,
+        authRetry: Boolean = true,
     ): RtspResponse {
-        synchronized(rtspLock) {
+        return rtspExchangeBytes(
+            method, uri, headers, body?.toByteArray(Charsets.UTF_8), contentType, authRetry)
+    }
+
+    /** Binary-body form of [rtspExchange]: the auth-setup body is raw
+     *  bytes, not text. The String form above delegates here.
+     *
+     *  Digest retry (1.3.16, issue #13): on a 401 carrying a Digest
+     *  challenge, prompts once per connection (via [passwordProvider]),
+     *  then retries the identical request with an `Authorization`
+     *  header. Variant ladder (1.3.19, issue #13 round 2): the
+     *  Prowise clone rejected the classic form (username `iTunes`,
+     *  UPPERCASE hex) indistinguishably from a wrong code, so a
+     *  second 401 retries the SAME entered code — never re-prompting
+     *  — with lowercase hex, then (only for the clone-fingerprint
+     *  realm `airplay`) username `AirPlay` + lowercase. Max 3
+     *  authenticated attempts, each with the fresh nonce from the
+     *  latest 401. The winning variant is cached per connection.
+     *  A 401 without a parseable Digest challenge, a cancelled
+     *  prompt, or a prompt from a thread that must not prompt
+     *  (heartbeat) returns the original 401 response untouched.
+     *  [authRetry] = false disables the retry entirely (TEARDOWN,
+     *  /auth-setup).
+     */
+    private fun rtspExchangeBytes(
+        method: String,
+        uri: String,
+        headers: Map<String, String> = emptyMap(),
+        body: ByteArray? = null,
+        contentType: String? = null,
+        authRetry: Boolean = true,
+    ): RtspResponse {
+        rtspLock.lock()
+        try {
             val sock = rtsp ?: throw IOException("RTSP not connected")
-            val request = buildRtspRequest(method, uri, headers, body, contentType)
-            LogBus.logBlock("RTSP → $method $uri", request.trimEnd())
-            sock.getOutputStream().write(request.toByteArray(Charsets.UTF_8))
-            sock.getOutputStream().flush()
-            val resp = readResponse()
-            val respDump = buildString {
-                append("status=${resp.status}")
-                for ((k, v) in resp.headers) append("\n  $k: $v")
-                if (resp.body != null) append("\n  body: ${resp.body}")
+            val resp = sendRtspRequest(sock, method, uri, headers, body, contentType)
+            if (!authRetry || resp.status != 401) return resp
+            var challenge = resp.headers["www-authenticate"] ?: return resp
+            var parsed = parseWwwAuthenticate(challenge) ?: return resp
+            var password = cachedPassword
+            if (password == null) {
+                if (!authPromptAllowed) return resp
+                password = try {
+                    passwordProvider?.invoke()
+                } catch (_: Exception) {
+                    null
+                } ?: return resp
+                cachedPassword = password
             }
-            LogBus.logBlock("RTSP ← $method", respDump)
-            return resp
+            // Variant ladder: cached winner first (later requests in
+            // the session), else classic form, lowercase, then the
+            // realm-gated AirPlay username. Deduped, capped at 3
+            // authenticated attempts total.
+            val realm0 = parsed.first
+            val variants = ArrayList<Pair<String, Boolean>>()
+            val cachedUser = cachedDigestUsername
+            val cachedUpper = cachedDigestUppercase
+            if (cachedUser != null && cachedUpper != null) {
+                variants.add(cachedUser to cachedUpper)
+            }
+            variants.add(DIGEST_USERNAME to true)
+            variants.add(DIGEST_USERNAME to false)
+            if (realm0 == "airplay") {
+                variants.add(DIGEST_USERNAME_AIRPLAY to false)
+            }
+            val ladder = variants.distinct().take(3)
+            for ((index, variant) in ladder.withIndex()) {
+                val (username, uppercase) = variant
+                val (realm, nonce) = parsed
+                val qop = parseDigestQop(challenge)
+                val cnonce = if (qop?.contains("auth") == true) {
+                    buildString {
+                        repeat(16) {
+                            append("0123456789abcdef"[Random.nextInt(16)])
+                        }
+                    }
+                } else {
+                    null
+                }
+                val ha1 = if (cachedHa1Realm == realm && cachedHa1 != null &&
+                    cachedDigestUsername == username &&
+                    cachedDigestUppercase == uppercase
+                ) {
+                    cachedHa1!!
+                } else {
+                    md5Hex(
+                        "$username:$realm:$password"
+                            .toByteArray(Charsets.UTF_8),
+                        uppercase,
+                    )
+                }
+                LogBus.log(
+                    "[raop] $method 401 — retrying with Digest auth " +
+                        "(attempt ${index + 1}/${ladder.size}, " +
+                        "username=$username, " +
+                        "hex=${if (uppercase) "uppercase" else "lowercase"}, " +
+                        "realm=\"$realm\", " +
+                        "qop=${qop ?: "absent"})",
+                )
+                val authHeader = digestAuthorizationHa1(
+                    username, realm, nonce, method, uri, ha1, qop,
+                    cnonce, uppercase,
+                )
+                val retryResp = sendRtspRequest(
+                    sock, method, uri,
+                    headers + ("Authorization" to authHeader),
+                    body, contentType,
+                )
+                if (retryResp.status != 401) {
+                    // Cache the winning variant + HA1 for the rest
+                    // of this connection (SETUP/RECORD/heartbeat).
+                    cachedDigestUsername = username
+                    cachedDigestUppercase = uppercase
+                    cachedHa1 = ha1
+                    cachedHa1Realm = realm
+                    return retryResp
+                }
+                // Fresh nonce for the next variant, from this 401.
+                val nextChallenge =
+                    retryResp.headers["www-authenticate"] ?: break
+                parsed = parseWwwAuthenticate(nextChallenge) ?: break
+                challenge = nextChallenge
+            }
+            LogBus.log("[raop] $method 401 after auth — receiver rejected the code")
+            throw IllegalStateException(
+                "$method failed: 401 (receiver rejected the code — " +
+                    "it may need a configured AirPlay password rather " +
+                    "than the on-screen pairing code)",
+            )
+        } finally {
+            rtspLock.unlock()
+        }
+    }
+
+    /** One RTSP request/response round-trip (pure I/O, no auth logic). */
+    private fun sendRtspRequest(
+        sock: Socket,
+        method: String,
+        uri: String,
+        headers: Map<String, String>,
+        body: ByteArray?,
+        contentType: String?,
+    ): RtspResponse {
+        writeRtspRequest(sock, method, uri, headers, body, contentType)
+        val resp = readResponse()
+        logRtspResponse(method, resp)
+        return resp
+    }
+
+    /** Write one RTSP request without reading the response (the
+     *  legacy RECORD path reads on its own reader thread, 1.3.18). */
+    private fun writeRtspRequest(
+        sock: Socket,
+        method: String,
+        uri: String,
+        headers: Map<String, String>,
+        body: ByteArray?,
+        contentType: String?,
+    ) {
+        val request = buildRtspRequestBytes(method, uri, headers, body, contentType)
+        // A binary body (auth-setup's raw key bytes) must not be
+        // dumped into the log — log the head only, with the size.
+        // The Digest response hash is likewise never logged.
+        val logText = if (body != null && contentType == "application/octet-stream") {
+            val headEnd = String(request, Charsets.UTF_8).indexOf("\r\n\r\n")
+            val head = if (headEnd >= 0) String(request.copyOfRange(0, headEnd), Charsets.UTF_8) else ""
+            "$head\n<${body.size}B binary body>"
+        } else {
+            String(request, Charsets.UTF_8).trimEnd()
+                .replace(Regex("response=\"[^\"]*\""), "response=\"<redacted>\"")
+        }
+        LogBus.logBlock("RTSP → $method $uri", logText)
+        sock.getOutputStream().write(request)
+        sock.getOutputStream().flush()
+    }
+
+    private fun logRtspResponse(method: String, resp: RtspResponse) {
+        val respDump = buildString {
+            append("status=${resp.status}")
+            for ((k, v) in resp.headers) {
+                // The Digest challenge nonce is single-use; log its
+                // presence, never its value.
+                if (k == "www-authenticate") append("\n  $k: <digest challenge present>")
+                else append("\n  $k: $v")
+            }
+            if (resp.body != null) append("\n  body: ${resp.body}")
+        }
+        LogBus.logBlock("RTSP ← $method", respDump)
+    }
+
+    /**
+     * MFi authentication exchange (1.3.11, issue #11): Sonos receivers
+     * (RAOP TXT `et` contains `4`) refuse session requests with 403
+     * unless this runs first. Body is 0x01 (unencrypted) + a fresh
+     * 32-byte Curve25519 public key; the response is ignored by design
+     * (pyatv/OwnTone parity) — it only has to be READ so the RTSP
+     * stream stays in sync, which rtspExchangeBytes does.
+     */
+    private fun authSetup(): Int {
+        val keys = X25519.generateKeyPair()
+        val resp = rtspExchangeBytes(
+            "POST", "/auth-setup", emptyMap(),
+            buildAuthSetupBody(keys.publicKey), "application/octet-stream",
+            authRetry = false,
+        )
+        LogBus.log("[raop] auth-setup -> ${resp.status} (MFi gate; response ignored)")
+        return resp.status
+    }
+
+    /**
+     * Legacy auth-setup-first (1.3.18, issue #14 round 2): the
+     * iTunes form — POST /auth-setup as literally the first request
+     * (CSeq 1, no OPTIONS before it, no X-Apple-* headers via the
+     * gated header suppression), read wait capped at 3 s. On hang
+     * or error the socket is closed and [LegacyAuthSetupFailed] is
+     * thrown so the caller retries once with today's plain session
+     * on a fresh socket — never continue desynced on this one.
+     */
+    private fun legacyAuthSetupFirst() {
+        val sock = rtsp ?: throw LegacyAuthSetupFailed("auth-setup-first: not connected")
+        val prevTimeout = try { sock.soTimeout } catch (_: Exception) { 12_000 }
+        try {
+            sock.soTimeout = LEGACY_AUTH_SETUP_TIMEOUT_MS
+            val status = authSetup()
+            if (status != 200) {
+                throw LegacyAuthSetupFailed("auth-setup-first answered $status")
+            }
+        } catch (e: LegacyAuthSetupFailed) {
+            try { sock.close() } catch (_: Exception) {}
+            throw e
+        } catch (e: Exception) {
+            try { sock.close() } catch (_: Exception) {}
+            throw LegacyAuthSetupFailed(
+                "auth-setup-first failed: ${e.message ?: e.javaClass.simpleName}",
+            )
+        } finally {
+            try { sock.soTimeout = prevTimeout } catch (_: Exception) {}
         }
     }
 
@@ -244,10 +607,15 @@ class RaopConnection(
         } else {
             ""
         }
+        // Legacy session (1.3.18): o=/c= swapped, the AirMusic
+        // session shape for this receiver class. Non-gated SDP is
+        // byte-identical to OwnTone clear / CenturyPlay.
+        val originIp = if (legacyMfiSession) host else effectiveLocalIp
+        val connectIp = if (legacyMfiSession) effectiveLocalIp else host
         return "v=0\r\n" +
-            "o=iTunes $sessionId 0 IN IP4 $effectiveLocalIp\r\n" +
+            "o=iTunes $sessionId 0 IN IP4 $originIp\r\n" +
             "s=iTunes\r\n" +
-            "c=IN IP4 $host\r\n" +
+            "c=IN IP4 $connectIp\r\n" +
             "t=0 0\r\n" +
             "m=audio 0 RTP/AVP 96\r\n" +
             "a=rtpmap:96 AppleLossless\r\n" +
@@ -306,7 +674,17 @@ class RaopConnection(
     /** Run the RTSP handshake through RECORD. Throws on failure. */
     fun connect() {
         LogBus.log("connect: TCP ${host}:${port}")
-        rtsp = Socket(host, port).apply { soTimeout = 12_000 }
+        // 3 s connect bound (1.3.18, issue #11 A4): explicit, where
+        // Socket(host, port) had none — a silent-drop network could
+        // hang the connect far beyond the clear-error budget.
+        val sock = Socket()
+        try {
+            sock.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        } catch (e: Exception) {
+            try { sock.close() } catch (_: Exception) {}
+            throw e
+        }
+        rtsp = sock.apply { soTimeout = 12_000 }
         rtspReader = BufferedReader(InputStreamReader(rtsp!!.getInputStream(), Charsets.UTF_8))
         // Use the socket's real source IP for the ANNOUNCE URI/SDP — the
         // constructor value may be 0.0.0.0 (WifiManager on Android 10+
@@ -314,25 +692,86 @@ class RaopConnection(
         refreshLocalIpFromSocket()
         LogBus.log("connect: localIp=$localIp effectiveLocalIp=$effectiveLocalIp")
 
-        // OPTIONS carries the static Apple-Challenge like iTunes/lox; no Session yet.
-        var resp = rtspExchange("OPTIONS", "*", mapOf("Apple-Challenge" to APPLE_CHALLENGE))
-        check(resp.status == 200) { "OPTIONS failed: ${resp.status}" }
-
-        // ANNOUNCE: standard sender headers only — no Session (none exists yet)
-        // and no Apple-Challenge (lox/pyatv don't send one here).
-        resp = rtspExchange(
-            "ANNOUNCE", sessionUri(),
-            body = buildSdp(), contentType = "application/sdp",
-        )
-        check(resp.status == 200) { "ANNOUNCE failed: ${resp.status}" }
-
-        // Bind our UDP sockets before SETUP so we can advertise the control
-        // and timing ports — the receiver needs them to reach us for timing
-        // requests and retransmit requests.
+        // Bind our UDP sockets and start the timing RESPONDER before
+        // ANNOUNCE (1.3.18, issue #14 round 2, global): every
+        // reference sender (pyatv, libraop, OwnTone, CenturyPlay)
+        // answers timing requests from before the handshake; Airvia
+        // was the only sender that could deadlock against a receiver
+        // that waits for timing replies before answering RECORD.
+        // The sync SENDER still starts only after the epoch anchors
+        // at RECORD (see below) — no sync packet is ever sent before
+        // the anchor exists, and no wire bytes change for receivers
+        // that answer RECORD normally.
         rtpSocket = DatagramSocket().apply { soTimeout = 500 }
         timingSocket = DatagramSocket().apply { soTimeout = 500 }
+        running.set(true)
+        timingResponderThread = thread("raop-timing") { timingResponderLoop() }
+
+        var resp: RtspResponse
+        if (legacyMfiSession) {
+            // Gated legacy session (1.3.18, issue #14 round 2):
+            // auth-setup first in iTunes form, then ANNOUNCE with a
+            // random Apple-Challenge (not the static OPTIONS one)
+            // and swapped o=/c= SDP. No OPTIONS at all.
+            legacyAuthSetupFirst()
+            resp = rtspExchange(
+                "ANNOUNCE", sessionUri(),
+                mapOf("Apple-Challenge" to randomAppleChallenge()),
+                body = buildSdp(), contentType = "application/sdp",
+            )
+            check(resp.status == 200) { "ANNOUNCE failed: ${resp.status}" }
+        } else {
+            // OPTIONS carries the static Apple-Challenge like iTunes/lox; no Session yet.
+            resp = rtspExchange("OPTIONS", "*", mapOf("Apple-Challenge" to APPLE_CHALLENGE))
+            check(resp.status == 200) { "OPTIONS failed: ${resp.status}" }
+
+            // MFi gate, upfront form (1.3.11, issue #11; after OPTIONS
+            // since 1.3.12; re-gated 1.3.17, issue #14): only AirPort
+            // et=4 receivers get /auth-setup before ANNOUNCE now — the
+            // pyatv/CenturyPlay gate. Best-effort exactly as before: a
+            // receiver that doesn't want it answers an error and the
+            // session continues; only a dead socket aborts the connect
+            // (ANNOUNCE throws next anyway). Never sent to HomePod /
+            // shairport-sync / Kodi, whose handshakes are untouched.
+            if (requiresMfiAuth) {
+                try {
+                    authSetup()
+                } catch (e: Exception) {
+                    LogBus.log("[raop] auth-setup failed (${e.message}) — continuing to ANNOUNCE anyway")
+                }
+            }
+
+            // ANNOUNCE: standard sender headers only — no Session (none exists yet)
+            // and no Apple-Challenge (lox/pyatv don't send one here).
+            resp = rtspExchange(
+                "ANNOUNCE", sessionUri(),
+                body = buildSdp(), contentType = "application/sdp",
+            )
+            if (resp.status == 403 && authSetupOn403) {
+                // MFi gate, on-demand form (1.3.17, issue #14): this
+                // receiver enforces /auth-setup (the documented Sonos /
+                // et=4-Denon refusal). Run it once and retry ANNOUNCE
+                // once. Unlike the upfront form, a failure here FAILS
+                // the attempt: continuing past a hung auth-setup on the
+                // same socket is the desync that wedged the Denon in
+                // issue #14 (a late auth-setup 200 would be consumed as
+                // the ANNOUNCE response). The retry goes through
+                // rtspExchange, so a 401 on it still gets the 1.3.16
+                // Digest retry — 403 → auth-setup → ANNOUNCE → 401 →
+                // Digest composes.
+                LogBus.log("[raop] ANNOUNCE 403 — running /auth-setup, retrying ANNOUNCE once")
+                authSetup()
+                resp = rtspExchange(
+                    "ANNOUNCE", sessionUri(),
+                    body = buildSdp(), contentType = "application/sdp",
+                )
+            }
+            check(resp.status == 200) { "ANNOUNCE failed: ${resp.status}" }
+        }
 
         // SETUP: still no Session header — the response assigns it.
+        // The control/timing ports advertised are the UDP sockets
+        // bound above.
         resp = rtspExchange(
             "SETUP", sessionUri(),
             mapOf(
@@ -344,27 +783,124 @@ class RaopConnection(
         rtspSession = parseSessionId(resp.headers)
         parseTransport(resp.headers["transport"] ?: "")
 
+        // Retransmit listener live before RECORD (1.3.18 global):
+        // the receiver's control port is known now, and a receiver
+        // that starts asking for retransmits immediately must find
+        // a reader on the socket.
+        retransmitThread = thread("raop-retransmit") { retransmitLoop() }
+
+        // Legacy rtptime base bounded < 2^30 (1.3.18, AirMusic
+        // shape) before the 2 s lead is added.
+        if (legacyMfiSession) rtpTime = legacyRtpTimeBase(rtpTime)
         // First packet plays 2 s in the future so the receiver can buffer.
         // From here on rtspExchange automatically attaches Session: <id>.
         rtpTime += 88200
-        resp = rtspExchange(
-            "RECORD", sessionUri(),
-            mapOf(
-                "Range" to "npt=0-",
-                "RTP-Info" to "seq=$seq;rtptime=$rtpTime",
-            ),
-        )
-        check(resp.status == 200) { "RECORD failed: ${resp.status}" }
+        if (legacyMfiSession) {
+            legacyRecord()
+        } else {
+            resp = rtspExchange(
+                "RECORD", sessionUri(),
+                mapOf(
+                    "Range" to "npt=0-",
+                    "RTP-Info" to rtpInfo(seq, rtpTime),
+                ),
+            )
+            check(resp.status == 200) { "RECORD failed: ${resp.status}" }
+            // Anchor the sync epoch: this rtpTime maps to this wall clock
+            // for the rest of the session.
+            syncEpochTs = rtpTime
+            syncEpochNtp = ntpNow()
+        }
+        // The handshake is done: from here on a 401 must retry with
+        // the cached HA1 only — the heartbeat thread never prompts.
+        authPromptAllowed = false
+        // Issue #10: shift the audio 0.25 s ahead of the anchor (see
+        // RAOP_AUDIO_LEAD_FRAMES) — applied here, after anchoring, so
+        // packets, RTP-Info and sync all move together.
+        rtpTime += RAOP_AUDIO_LEAD_FRAMES
 
-        // Anchor the sync epoch: this rtpTime maps to this wall clock
-        // for the rest of the session.
-        syncEpochTs = rtpTime
-        syncEpochNtp = ntpNow()
-
-        running.set(true)
         heartbeatThread = thread("raop-heartbeat") { heartbeatLoop() }
-        timingThread = thread("raop-timing") { timingLoop() }
-        retransmitThread = thread("raop-retransmit") { retransmitLoop() }
+        syncThread = thread("raop-sync") { syncLoop() }
+    }
+
+    /**
+     * Legacy RECORD (1.3.18, issue #14 round 2): send RECORD on a
+     * reader thread that holds [rtspLock] until the response is
+     * consumed, and wait only ~2.5 s for the ack. If it arrives,
+     * behaviour is today's. If not, anchor the sync epoch at the
+     * RECORD send and return so audio+sync start flowing anyway —
+     * every ack-gated sender hangs on this receiver class, every
+     * pipelining sender (iTunes/AirMusic) works. The reader keeps
+     * holding the lock until the late ack arrives or the socket
+     * dies (12 s read timeout backstop), so subsequent exchanges
+     * (progress/volume/metadata/heartbeat) drain in order and the
+     * RTSP stream stays in sync. A fast failure (closed socket,
+     * non-200) still fails the connect.
+     */
+    private fun legacyRecord() {
+        val sock = rtsp ?: throw IOException("RTSP not connected")
+        val recordRtpTime = rtpTime
+        val sentNtp = ntpNow()
+        val latch = CountDownLatch(1)
+        val ackStatus = java.util.concurrent.atomic.AtomicInteger(-1)
+        val ackFailure = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+        legacyRecordAckPending = true
+        recordReaderThread = thread("raop-record-reader") {
+            rtspLock.lock()
+            try {
+                writeRtspRequest(
+                    sock, "RECORD", sessionUri(),
+                    mapOf(
+                        "Range" to "npt=0-",
+                        "RTP-Info" to rtpInfo(seq, recordRtpTime),
+                    ),
+                    null, null,
+                )
+                val resp = readResponse()
+                logRtspResponse("RECORD", resp)
+                ackStatus.set(resp.status)
+            } catch (e: Exception) {
+                ackFailure.set(e)
+            } finally {
+                legacyRecordAckPending = false
+                latch.countDown()
+                rtspLock.unlock()
+            }
+        }
+        val acked = latch.await(LEGACY_RECORD_ACK_WAIT_MS, TimeUnit.MILLISECONDS)
+        // Anchor at RECORD send either way (legacy only): the audio
+        // timeline starts when RECORD went out, ack or not.
+        syncEpochTs = recordRtpTime
+        syncEpochNtp = sentNtp
+        if (acked) {
+            ackFailure.get()?.let {
+                throw IOException("RECORD failed: ${it.message}", it)
+            }
+            check(ackStatus.get() == 200) { "RECORD failed: ${ackStatus.get()}" }
+            // Progress right after the ack (AirMusic shape).
+            sendProgressNow()
+        } else {
+            LogBus.log(
+                "[raop] RECORD unanswered after " +
+                    "${LEGACY_RECORD_ACK_WAIT_MS}ms — starting audio+sync " +
+                    "anyway (legacy MFi AVR session)",
+            )
+            // Progress queued: the heartbeat flush sends it once the
+            // late ack frees the RTSP lock.
+            pendingProgress.set(true)
+        }
+    }
+
+    /** progress SET_PARAMETER (legacy session, AirMusic shape). */
+    private fun sendProgressNow() {
+        try {
+            rtspExchange(
+                "SET_PARAMETER", sessionUri(),
+                body = "progress: $rtpTime/$rtpTime/$rtpTime",
+                contentType = "text/parameters",
+            )
+        } catch (_: Exception) {
+        }
     }
 
     // ------------------------------------------------------------------
@@ -487,64 +1023,28 @@ class RaopConnection(
         return (secs shl 32) or frac
     }
 
-    /** Best-effort RAOP timing/sync layout; confirm against a real HomePod. */
-    private fun timingLoop() {
-        val addr = try {
-            InetAddress.getByName(host)
-        } catch (e: Exception) {
-            return
-        }
+    /**
+     * Timing RESPONDER (split from the sync sender in 1.3.18,
+     * issue #14 round 2): live from before ANNOUNCE, answering
+     * 0xD2 timing requests with 0xD3 replies (pyatv layout; the
+     * reply is verified against shairport-sync, issue #10).
+     * NOTE: never ORIGINATE timing requests. In RAOP the receiver
+     * initiates timing exchanges; senders only answer.
+     * libshairplay (Kodi) never drains its timing socket, so an
+     * originated request wedges its select loop and audio is never
+     * processed (issue #2, proven on the local rig).
+     */
+    private fun timingResponderLoop() {
         val sock = timingSocket ?: return
-        var lastSync = 0L
-        var firstSync = true
         val buf = ByteArray(64)
         try {
             while (running.get()) {
-                val now = System.currentTimeMillis()
-                if (now - lastSync >= 1000) {
-                    lastSync = now
-                    // Sync packet: RTP<->NTP mapping, every second. The
-                    // NTP comes from the fixed session epoch (anchored
-                    // at RECORD), not a fresh ntpNow() — see field docs.
-                    // Destination is the receiver's CONTROL port: a
-                    // libshairplay-family receiver ignores the sync
-                    // contents, but the packet's arrival is what gives
-                    // it a valid return address for its retransmit
-                    // requests. It is therefore sent from the RTP
-                    // socket — the socket the retransmit listener owns
-                    // — so that return address is exactly where 0xD5
-                    // requests arrive. Falls back to the timing port
-                    // only when the receiver named no control port.
-                    val syncNtp = syncEpochNtp +
-                        ((rtpTime - syncEpochTs).toLong() shl 32) / 44100L
-                    val p = buildSyncPacket(firstSync, rtpTime, syncNtp)
-                    firstSync = false
-                    val destPort = if (controlPort != 0) controlPort else timingPort
-                    try {
-                        (rtpSocket ?: sock).send(DatagramPacket(p, p.size, addr, destPort))
-                    } catch (_: Exception) {
-                    }
-                }
-                // NOTE: never ORIGINATE timing requests. In RAOP the
-                // receiver initiates timing exchanges; senders only
-                // answer. libshairplay (Kodi) never drains its timing
-                // socket, so an originated request wedges its select
-                // loop and audio is never processed (issue #2, proven
-                // on the local rig). The responder below stays.
-                // Reply to any timing requests the receiver sends us.
                 try {
                     val dp = DatagramPacket(buf, buf.size)
                     sock.receive(dp)
                     if (dp.length >= 32 && buf[0] == 0x80.toByte() && buf[1] == 0xD2.toByte()) {
-                        val reply = ByteArray(32)
-                        reply[0] = 0x80.toByte()
-                        reply[1] = 0xD3.toByte()
-                        reply[2] = 0x00
-                        reply[3] = 0x07
                         val rx = ntpNow()
-                        writeU64(reply, 8, rx) // receive time
-                        writeU64(reply, 16, ntpNow()) // transmit time
-                        System.arraycopy(buf, 24, reply, 24, 8) // echo originate
+                        val reply = buildTimingReply(buf, rx, ntpNow())
                         try {
                             sock.send(DatagramPacket(reply, reply.size, dp.address, dp.port))
                         } catch (_: Exception) {
@@ -555,6 +1055,52 @@ class RaopConnection(
                 } catch (_: Exception) {
                     if (!running.get()) break
                 }
+            }
+        } catch (_: InterruptedException) {
+        }
+    }
+
+    /**
+     * Sync SENDER (split from the timing responder in 1.3.18):
+     * started only after the sync epoch anchors at RECORD, so no
+     * sync packet is ever sent before the anchor exists. One sync
+     * packet per second mapping RTP time to NTP through the fixed
+     * session epoch — never a fresh wall-clock sample, which would
+     * rewrite the receiver's clock every second.
+     */
+    private fun syncLoop() {
+        val addr = try {
+            InetAddress.getByName(host)
+        } catch (e: Exception) {
+            return
+        }
+        val sock = timingSocket ?: return
+        var firstSync = true
+        try {
+            while (running.get()) {
+                // Sync packet: RTP<->NTP mapping. Destination is the
+                // receiver's CONTROL port: a libshairplay-family
+                // receiver ignores the sync contents, but the
+                // packet's arrival is what gives it a valid return
+                // address for its retransmit requests. It is
+                // therefore sent from the RTP socket — the socket
+                // the retransmit listener owns — so that return
+                // address is exactly where 0xD5 requests arrive.
+                // Falls back to the timing port only when the
+                // receiver named no control port.
+                // Lip-sync trim (1.3.17, issue #8): shift the
+                // mapping by the per-speaker offset. 0 ms adds 0
+                // — byte-identical sync packets.
+                val syncNtp = syncEpochNtp + LipSync.offsetNtp(delayMs) +
+                    ((rtpTime - syncEpochTs).toLong() shl 32) / 44100L
+                val p = buildSyncPacket(firstSync, rtpTime, syncNtp)
+                firstSync = false
+                val destPort = if (controlPort != 0) controlPort else timingPort
+                try {
+                    (rtpSocket ?: sock).send(DatagramPacket(p, p.size, addr, destPort))
+                } catch (_: Exception) {
+                }
+                Thread.sleep(1000)
             }
         } catch (_: InterruptedException) {
         }
@@ -641,7 +1187,7 @@ class RaopConnection(
         try {
             rtspExchange(
                 "FLUSH", sessionUri(),
-                mapOf("RTP-Info" to "seq=$seq;rtptime=$rtpTime"),
+                mapOf("RTP-Info" to rtpInfo(seq, rtpTime)),
             )
         } catch (_: Exception) {
         }
@@ -655,7 +1201,7 @@ class RaopConnection(
                 "RECORD", sessionUri(),
                 mapOf(
                     "Range" to "npt=0-",
-                    "RTP-Info" to "seq=$seq;rtptime=$rtpTime",
+                    "RTP-Info" to rtpInfo(seq, rtpTime),
                 ),
             )
             check(resp.status == 200) { "RECORD (resume) failed: ${resp.status}" }
@@ -717,8 +1263,12 @@ class RaopConnection(
         }
     }
 
-    /** Heartbeat-thread only: flush queued volume, then metadata. */
+    /** Heartbeat-thread only: flush queued progress, volume, metadata. */
     private fun flushPendingControls() {
+        // Legacy progress queued behind a late RECORD ack (1.3.18):
+        // this exchange blocks on the RTSP lock until the reader
+        // consumes the ack, then goes out in order.
+        if (pendingProgress.getAndSet(false)) sendProgressNow()
         val v = pendingVolumePct.getAndSet(-1)
         if (v >= 0) sendVolumeNow(v)
         val m = pendingMetadata.getAndSet(null)
@@ -728,16 +1278,40 @@ class RaopConnection(
     fun teardown() {
         running.set(false)
         stopSender()
-        try {
-            rtspExchange("TEARDOWN", sessionUri())
-        } catch (_: Exception) {
+        if (legacyRecordAckPending) {
+            // RECORD ack still outstanding (1.3.18 legacy session):
+            // a TEARDOWN exchange would queue behind the wedged
+            // RECORD handler and block on the reader's lock. Closing
+            // the socket is the certain session release and unblocks
+            // the reader immediately — teardown stays bounded.
+            try {
+                rtsp?.close()
+            } catch (_: Exception) {
+            }
+            try {
+                recordReaderThread?.join(1500)
+            } catch (_: InterruptedException) {
+            }
+        } else {
+            try {
+                // TEARDOWN wait capped at 2 s (1.3.18 global,
+                // CenturyPlay precedent): the response is ignored
+                // anyway, and a wedged receiver (Denon: TEARDOWN
+                // silent for the full 12 s) must not stall teardown.
+                // Healthy receivers answer in ms — no wire change.
+                rtsp?.soTimeout = TEARDOWN_TIMEOUT_MS
+                rtspExchange("TEARDOWN", sessionUri(), authRetry = false)
+            } catch (_: Exception) {
+            }
         }
         heartbeatThread?.interrupt()
-        timingThread?.interrupt()
+        timingResponderThread?.interrupt()
+        syncThread?.interrupt()
         retransmitThread?.interrupt()
         try {
             heartbeatThread?.join(1500)
-            timingThread?.join(1500)
+            timingResponderThread?.join(1500)
+            syncThread?.join(1500)
             retransmitThread?.join(1500)
         } catch (_: InterruptedException) {
         }
@@ -761,12 +1335,190 @@ class RaopConnection(
     private fun thread(name: String, block: () -> Unit): Thread =
         Thread(block, name).apply { isDaemon = true; start() }
 
+
+    /** When the /auth-setup exchange runs for one receiver. */
+    enum class AuthSetupMode {
+        /** Never sent (et has no MFi mode 4). */
+        NONE,
+
+        /** After OPTIONS, before ANNOUNCE (AirPort et=4 only). */
+        UPFRONT,
+
+        /** Only after an ANNOUNCE 403, then retry ANNOUNCE once. */
+        ON_403,
+    }
+
     companion object {
         /** Sender User-Agent, byte-identical to lox-airplay-sender's (iTunes 11.3.1). */
         const val USER_AGENT =
             "iTunes/11.3.1 (Windows; Microsoft Windows 10 x64 (Build 19044); x64) (dt:2)"
         /** Static Apple-Challenge sent on OPTIONS, like iTunes/lox (never verified). */
         const val APPLE_CHALLENGE = "SdX9kFJVxgKVMFof/Znj4Q"
+
+        // ---- HTTP Digest auth (1.3.16, issue #13) --------------------
+        /** Digest username every classic RAOP sender uses (libraop parity). */
+        const val DIGEST_USERNAME = "iTunes"
+        /**
+         * Clone-fingerprint Digest username (1.3.19, issue #13
+         * round 2): foxCast answers realm `airplay` with username
+         * `AirPlay`. Only tried as the third variant, gated on
+         * that exact realm.
+         */
+        const val DIGEST_USERNAME_AIRPLAY = "AirPlay"
+        /**
+         * Digest hex case (1.3.16, issue #13): ShairTunes computes the
+         * digest with uppercase hex ("not a standard digest — uses
+         * capital hex digits, in conflict with the RFC"), i.e. real
+         * AirPlay senders emit UPPERCASE. One-line flip if the live
+         * test disagrees.
+         */
+        const val DIGEST_HEX_UPPERCASE = true
+
+        /**
+         * MD5 hex of [input] in the requested case (1.3.19: the
+         * variant ladder needs both; default keeps the classic
+         * uppercase form). Pure.
+         */
+        internal fun md5Hex(
+            input: ByteArray,
+            uppercase: Boolean = DIGEST_HEX_UPPERCASE,
+        ): String {
+            val digest = java.security.MessageDigest.getInstance("MD5").digest(input)
+            val hex = StringBuilder(digest.size * 2)
+            for (b in digest) {
+                val h = "%02x".format(b)
+                hex.append(if (uppercase) h.uppercase() else h)
+            }
+            return hex.toString()
+        }
+
+        /**
+         * Parse a `WWW-Authenticate: Digest realm="…", nonce="…"` value.
+         * Returns realm to nonce, or null when the challenge is not a
+         * parseable Digest challenge (no prompt, plain 401 failure).
+         * Pure — unit-tested.
+         */
+        internal fun parseWwwAuthenticate(header: String): Pair<String, String>? {
+            if (!header.trimStart().startsWith("Digest", ignoreCase = true)) return null
+            val realm = Regex("realm=\"([^\"]*)\"").find(header)?.groupValues?.getOrNull(1)
+                ?: return null
+            val nonce = Regex("nonce=\"([^\"]*)\"").find(header)?.groupValues?.getOrNull(1)
+                ?: return null
+            if (realm.isEmpty() || nonce.isEmpty()) return null
+            return realm to nonce
+        }
+
+        /** The `qop` token of a Digest challenge, if it carries one. Pure. */
+        internal fun parseDigestQop(header: String): String? =
+            Regex("qop=\"?([a-z, ]+)\"?").find(header)?.groupValues?.getOrNull(1)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+
+        /**
+         * RFC 2069 Digest `Authorization` header value (no-qop form,
+         * unless [qop] carries "auth" — then the RFC 2617
+         * `qop=auth,nc=00000001,cnonce=…` form). HA2 is computed over
+         * the exact method + request-target [uri] as sent. Pure —
+         * unit-tested against a known MD5 vector.
+         */
+        internal fun digestAuthorization(
+            username: String,
+            realm: String,
+            nonce: String,
+            method: String,
+            uri: String,
+            password: String,
+            qop: String? = null,
+            cnonce: String? = null,
+            uppercase: Boolean = DIGEST_HEX_UPPERCASE,
+        ): String {
+            val ha1 = md5Hex(
+                "$username:$realm:$password".toByteArray(Charsets.UTF_8),
+                uppercase,
+            )
+            return digestAuthorizationHa1(
+                username, realm, nonce, method, uri, ha1, qop,
+                cnonce, uppercase,
+            )
+        }
+
+        /** [digestAuthorization] with a precomputed HA1 (cached per connection). */
+        internal fun digestAuthorizationHa1(
+            username: String,
+            realm: String,
+            nonce: String,
+            method: String,
+            uri: String,
+            ha1: String,
+            qop: String? = null,
+            cnonce: String? = null,
+            uppercase: Boolean = DIGEST_HEX_UPPERCASE,
+        ): String {
+            val ha2 = md5Hex("$method:$uri".toByteArray(Charsets.UTF_8), uppercase)
+            return if (qop?.contains("auth") == true && cnonce != null) {
+                val response = md5Hex(
+                    "$ha1:$nonce:00000001:$cnonce:auth:$ha2"
+                        .toByteArray(Charsets.UTF_8),
+                    uppercase,
+                )
+                "Digest username=\"$username\", realm=\"$realm\", nonce=\"$nonce\", " +
+                    "uri=\"$uri\", response=\"$response\", qop=auth, nc=00000001, cnonce=\"$cnonce\""
+            } else {
+                val response = md5Hex(
+                    "$ha1:$nonce:$ha2".toByteArray(Charsets.UTF_8),
+                    uppercase,
+                )
+                "Digest username=\"$username\", realm=\"$realm\", nonce=\"$nonce\", " +
+                    "uri=\"$uri\", response=\"$response\""
+            }
+        }
+
+        /**
+         * True when the speaker's RAOP TXT `et` contains the MFi mode
+         * `4` (1.3.11, issue #11): such receivers may enforce the
+         * /auth-setup exchange. Exact-token match — "14" or "40"
+         * must NOT count. Pure — unit-tested. WHEN the exchange runs
+         * is [authSetupMode]'s decision (1.3.17).
+         */
+        internal fun requiresMfiAuth(et: String?): Boolean =
+            et?.split(',')?.any { it.trim() == "4" } == true
+
+
+        /**
+         * The /auth-setup gate (1.3.17, issue #14), pyatv/CenturyPlay
+         * parity: upfront only when `et` contains 4 AND the model
+         * starts with "AirPort" (the one class proven to 403 ANNOUNCE
+         * without it — AirPort Express fw 7.8); every other et=4
+         * receiver (Denon, Sonos RAOP) gets it only on an ANNOUNCE
+         * 403, so a receiver that never answers auth-setup (Denon
+         * AVR-X1000) is never sent one it didn't ask for. et without
+         * 4 → never. Pure — unit-tested.
+         */
+        internal fun authSetupMode(et: String?, model: String?): AuthSetupMode = when {
+            !requiresMfiAuth(et) -> AuthSetupMode.NONE
+            model?.startsWith("AirPort") == true -> AuthSetupMode.UPFRONT
+            else -> AuthSetupMode.ON_403
+        }
+
+        /**
+         * RTP-Info header value (1.3.17, issue #14): rtptime is a
+         * uint32 on the wire, but [rtpTime] starts from a full-range
+         * signed Random.nextInt(), so ~50% of sessions used to emit
+         * a negative rtptime ("rtptime=-41334861" in the Denon log).
+         * Format unsigned — wire-identical for positive values, and
+         * the binary RTP/sync timestamps (writeU32) are untouched.
+         * Pure — unit-tested.
+         */
+        internal fun rtpInfo(seq: Int, rtpTime: Int): String =
+            "seq=$seq;rtptime=${rtpTime.toUInt()}"
+
+        /**
+         * 33-byte /auth-setup body: 0x01 (unencrypted) + the 32-byte
+         * Curve25519 public key (pyatv/OwnTone parity). Pure.
+         */
+        internal fun buildAuthSetupBody(publicKey: ByteArray): ByteArray {
+            require(publicKey.size == 32) { "auth-setup public key must be 32 bytes" }
+            return byteArrayOf(0x01) + publicKey
+        }
 
         private fun writeU32(buf: ByteArray, off: Int, v: Int) {
             for (i in 0 until 4) buf[off + i] = (v ushr ((3 - i) * 8)).toByte()
@@ -812,6 +1564,74 @@ class RaopConnection(
             out[3] = origSeq.toByte()
             System.arraycopy(original, 0, out, 4, original.size)
             return out
+        }
+
+        /**
+         * 32-byte 0xD3 reply to a 0xD2 timing request (issue #10).
+         * Layout (pyatv TimingPacket — same as
+         * Ap2AudioPackets.timingResponse): offset 8 = reftime (echo the
+         * request's sendtime), 16 = receive, 24 = transmit. The old
+         * inline code had all three fields shifted one slot (receive
+         * at 8, transmit at 16, the request's offset 24 — always 0 —
+         * echoed into 24), so the receiver read transmit=0, its clock
+         * sync broke ("Yikes: distant_transmit_time is before
+         * distant_receive_time") and every audio packet was judged
+         * out-of-date. HomePods tolerate the misplaced fields;
+         * shairport-sync does not. Pure — unit-tested without sockets.
+         */
+        internal fun buildTimingReply(request: ByteArray, rxNtp: Long, txNtp: Long): ByteArray {
+            val reply = ByteArray(32)
+            reply[0] = 0x80.toByte()
+            reply[1] = 0xD3.toByte()
+            reply[2] = 0x00
+            reply[3] = 0x07
+            System.arraycopy(request, 8, reply, 8, 8) // reftime = request sendtime
+            writeU64(reply, 16, rxNtp) // receive time
+            writeU64(reply, 24, txNtp) // transmit time
+            return reply
+        }
+
+        /**
+         * Extra audio lead for classic RAOP (issue #10): shairport-sync
+         * measured the audio ~5689 frames behind its clock and dropped
+         * every packet; +11025 frames (0.25 s) makes the frame
+         * difference positive. Applied to rtpTime AFTER the sync anchor
+         * is set, so packets, RTP-Info and sync all move together and
+         * playout lands 0.25 s in the future.
+         */
+        const val RAOP_AUDIO_LEAD_FRAMES = 11025
+
+        /** TCP connect bound (1.3.18, issue #11 A4). */
+        const val CONNECT_TIMEOUT_MS = 3000
+
+        /** TEARDOWN response wait cap (1.3.18, issue #14 round 2). */
+        const val TEARDOWN_TIMEOUT_MS = 2000
+
+        /** Legacy auth-setup-first read cap (1.3.18, issue #14). */
+        const val LEGACY_AUTH_SETUP_TIMEOUT_MS = 3000
+
+        /**
+         * Legacy RECORD ack wait before audio+sync start anyway
+         * (1.3.18, issue #14 round 2). ~2.5 s: long enough for a
+         * healthy gated receiver to ack, short enough that the
+         * wedged class starts playing promptly.
+         */
+        const val LEGACY_RECORD_ACK_WAIT_MS = 2500L
+
+        /**
+         * Legacy rtptime base (1.3.18, AirMusic shape): bounded so
+         * base + 88200 lead + audio-lead frames stays < 2^30.
+         * Pure — unit-tested.
+         */
+        internal fun legacyRtpTimeBase(raw: Int): Int =
+            (raw and Int.MAX_VALUE) %
+                ((1 shl 30) - 88200 - RAOP_AUDIO_LEAD_FRAMES)
+
+        /** Random 16-byte Apple-Challenge, base64 (legacy ANNOUNCE). */
+        internal fun randomAppleChallenge(): String {
+            val bytes = ByteArray(16)
+            java.security.SecureRandom().nextBytes(bytes)
+            return java.util.Base64.getEncoder().encodeToString(bytes)
         }
     }
 }

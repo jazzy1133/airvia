@@ -21,6 +21,19 @@ object Prefs {
         prefs(ctx).edit().putInt("vol:${sp.key}", pct).apply()
     }
 
+    // --- Per-speaker lip-sync trim (1.3.17, issue #8) -------------------
+    // Bipolar ±500 ms sync-mapping offset, keyed like the volume
+    // store. 0 (the default, and what an absent key reads as) is
+    // today's behaviour exactly. See LipSync for the mechanism; this
+    // is separate from the speaker-profile delay line.
+
+    fun lipSyncMs(ctx: Context, sp: Speaker): Int =
+        LipSync.clamp(prefs(ctx).getInt("lipsync:${sp.key}", 0))
+
+    fun saveLipSyncMs(ctx: Context, sp: Speaker, ms: Int) {
+        prefs(ctx).edit().putInt("lipsync:${sp.key}", LipSync.clamp(ms)).apply()
+    }
+
     fun saveLastSpeaker(ctx: Context, sp: Speaker) {
         val e = prefs(ctx).edit()
             .putString("last_name", sp.name)
@@ -33,6 +46,40 @@ object Prefs {
         else e.remove("last_raop_port")
         if (sp.raopEt != null) e.putString("last_raop_et", sp.raopEt)
         else e.remove("last_raop_et")
+        // 1.3.12 (issue #11): `et` itself was never persisted, so a
+        // remembered speaker rebuilt with et=null silently skipped the
+        // RAOP MFi auth-setup gate on every reconnect/automation cast
+        // (balupton logs 3–4: two attempts, RSA then clear, no
+        // auth-setup at all). Persist it like raopEt.
+        if (sp.et != null) e.putString("last_et", sp.et)
+        else e.remove("last_et")
+        // 1.3.13: `features`/`model` gate the AP2 auth-setup step the
+        // same way — a remembered speaker without them silently skips
+        // it on every reconnect cast. Persist them like `et`.
+        if (sp.features != null) e.putString("last_features", sp.features)
+        else e.remove("last_features")
+        if (sp.model != null) e.putString("last_model", sp.model)
+        else e.remove("last_model")
+        // 1.3.18 (issue #11 A1): `deviceId` was the one discovery
+        // field never persisted, so the remembered speaker could
+        // not be matched against live discovery after a DHCP move
+        // (balupton's reconnect card dialed the dead .29 forever)
+        // and its pairKey degraded to name|host, orphaning pairing
+        // stores on exactly that path. Persist it, plus `pi` as
+        // the fallback identity, like et/features/model.
+        if (sp.deviceId != null) e.putString("last_device_id", sp.deviceId)
+        else e.remove("last_device_id")
+        if (sp.pi != null) e.putString("last_pi", sp.pi)
+        else e.remove("last_pi")
+        // 1.3.19 (issue #13): pw/sf/flags route-log diagnostics,
+        // persisted like et/features so a reconnect cast logs the
+        // same line. Never gated on.
+        if (sp.pw != null) e.putString("last_pw", sp.pw)
+        else e.remove("last_pw")
+        if (sp.sf != null) e.putString("last_sf", sp.sf)
+        else e.remove("last_sf")
+        if (sp.flags != null) e.putString("last_flags", sp.flags)
+        else e.remove("last_flags")
         e.apply()
     }
 
@@ -48,7 +95,81 @@ object Prefs {
             sp.raopPort = p.getInt("last_raop_port", 0).takeIf { it > 0 }
         }
         sp.raopEt = p.getString("last_raop_et", null)
+        sp.et = p.getString("last_et", null)
+        sp.features = p.getString("last_features", null)
+        sp.model = p.getString("last_model", null)
+        sp.deviceId = p.getString("last_device_id", null)
+        sp.pi = p.getString("last_pi", null)
+        sp.pw = p.getString("last_pw", null)
+        sp.sf = p.getString("last_sf", null)
+        sp.flags = p.getString("last_flags", null)
         return sp
+    }
+
+    // --- Follow speaker address changes (1.3.18, issue #11) -------------
+    // Live re-resolve swap + moved-device eviction (Phase A). Default
+    // ON; exposed in the Tune tab so a regression bisects in one flip
+    // without a rebuild. Identity persistence (A1) and the error path
+    // (A4) are unconditional — they cannot regress a working connect.
+
+    fun followAddressChanges(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("follow_address_changes", true)
+
+    fun saveFollowAddressChanges(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("follow_address_changes", enabled).apply()
+    }
+
+    // --- Learned NTP-rejection → PTP forcing (1.3.13) -------------------
+    // Hosts that rejected an NTP session SETUP with 4xx while
+    // advertising feature bit 41. Persisted like the `et` fix in
+    // 1.3.12: the decision is made from GET /info every session, so
+    // without persistence the learning would evaporate on the next
+    // connect — the exact bug class this release sweeps for.
+
+    /** Hosts (by IP/hostname) for which PTP is forced. */
+    fun ptpForcedHosts(ctx: Context): Set<String> =
+        prefs(ctx).getStringSet("ptp_forced_hosts", emptySet())?.toSet() ?: emptySet()
+
+    fun savePtpForcedHost(ctx: Context, host: String) {
+        val p = prefs(ctx)
+        val cur = p.getStringSet("ptp_forced_hosts", emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (cur.add(host)) {
+            p.edit().putStringSet("ptp_forced_hosts", cur).apply()
+        }
+    }
+
+    fun removePtpForcedHost(ctx: Context, host: String) {
+        val p = prefs(ctx)
+        val cur = p.getStringSet("ptp_forced_hosts", emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (cur.remove(host)) {
+            p.edit().putStringSet("ptp_forced_hosts", cur).apply()
+        }
+    }
+
+    // --- Mid-session PTP watchdog (1.3.13) --------------------------------
+    // Master switch for the PTP → NTP → RAOP fallback ladder. Default
+    // ON; exposed in the Tune tab so a failing Sonos build can be
+    // bisected one flip at a time without a rebuild.
+
+    fun ptpWatchdog(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("ptp_watchdog", true)
+
+    fun savePtpWatchdog(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("ptp_watchdog", enabled).apply()
+    }
+
+    // --- Volume-session re-rank (1.3.15, issue #11 round 3) ------------
+    // Re-bump Airvia's remote-volume session to the top of the system
+    // session stack (back-to-back PAUSED→PLAYING) while a foreign app
+    // is playing. Default ON; exposed in the Tune tab like the PTP
+    // watchdog so a failing build can be bisected one flip at a time
+    // without a rebuild.
+
+    fun volumeReRank(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("volume_rerank", true)
+
+    fun saveVolumeReRank(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("volume_rerank", enabled).apply()
     }
 
     // --- EQ ------------------------------------------------------------
@@ -243,6 +364,54 @@ object Prefs {
 
     fun saveAutoReconnect(ctx: Context, enabled: Boolean) {
         prefs(ctx).edit().putBoolean("auto_reconnect", enabled).apply()
+    }
+
+    // --- Cast fix toggles (1.3.9, issue #9) -----------------------------------
+    // One kill switch per fix (see cast/CastSessionLogic.Toggles); all
+    // ON by default, exposed in the Tune tab so a failing build can be
+    // bisected one flip at a time without a rebuild. Fix 3 (stage
+    // logging) is unconditional and has no toggle.
+
+    fun castFixEndZombie(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cast_fix_end_zombie", true)
+
+    fun saveCastFixEndZombie(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("cast_fix_end_zombie", enabled).apply()
+    }
+
+    fun castFixWaitForClient(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cast_fix_wait_client", true)
+
+    fun saveCastFixWaitForClient(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("cast_fix_wait_client", enabled).apply()
+    }
+
+    fun castFixAsyncInit(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cast_fix_async_init", true)
+
+    fun saveCastFixAsyncInit(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("cast_fix_async_init", enabled).apply()
+    }
+
+    fun castFixDedupeByDeviceId(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cast_fix_dedupe_device", true)
+
+    fun saveCastFixDedupeByDeviceId(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("cast_fix_dedupe_device", enabled).apply()
+    }
+
+    fun castFixStandingDiscovery(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cast_fix_standing_discovery", true)
+
+    fun saveCastFixStandingDiscovery(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("cast_fix_standing_discovery", enabled).apply()
+    }
+
+    fun castFixMainHopTimeout(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cast_fix_main_hop_timeout", true)
+
+    fun saveCastFixMainHopTimeout(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("cast_fix_main_hop_timeout", enabled).apply()
     }
 
     // --- Per-speaker profiles (1.3.0) -----------------------------------------

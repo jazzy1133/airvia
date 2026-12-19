@@ -65,6 +65,36 @@ fun TuneScreen(
     onAutoReconnect: (Boolean) -> Unit = {},
     updateStatus: String = "",
     onCheckUpdates: () -> Unit = {},
+    // Chromecast fix toggles (1.3.9, issue #9) — one kill switch per
+    // fix, all ON by default; see cast/CastSessionLogic.Toggles.
+    castFixEndZombie: Boolean = true,
+    onCastFixEndZombie: (Boolean) -> Unit = {},
+    castFixWaitForClient: Boolean = true,
+    onCastFixWaitForClient: (Boolean) -> Unit = {},
+    castFixAsyncInit: Boolean = true,
+    onCastFixAsyncInit: (Boolean) -> Unit = {},
+    castFixDedupeByDeviceId: Boolean = true,
+    onCastFixDedupeByDeviceId: (Boolean) -> Unit = {},
+    castFixStandingDiscovery: Boolean = true,
+    onCastFixStandingDiscovery: (Boolean) -> Unit = {},
+    castFixMainHopTimeout: Boolean = true,
+    onCastFixMainHopTimeout: (Boolean) -> Unit = {},
+    // Mid-session PTP watchdog (1.3.13) — Sonos PTP sessions only.
+    ptpWatchdog: Boolean = true,
+    onPtpWatchdog: (Boolean) -> Unit = {},
+    // Volume-session re-rank (1.3.15, issue #11) — one kill switch.
+    volumeReRank: Boolean = true,
+    onVolumeReRank: (Boolean) -> Unit = {},
+    // Follow speaker address changes (1.3.18, issue #11) — live
+    // re-resolve + moved-device eviction kill switch, default ON.
+    followAddressChanges: Boolean = true,
+    onFollowAddressChanges: (Boolean) -> Unit = {},
+    // Per-speaker lip-sync trim (1.3.17, issue #8): bipolar
+    // ±500 ms sync-mapping offset, persisted per speaker like
+    // volume. Values keyed by Speaker.key; absent = 0 (off).
+    lipSyncSpeakers: List<Speaker> = emptyList(),
+    lipSyncValues: Map<String, Int> = emptyMap(),
+    onLipSyncChange: (Speaker, Int) -> Unit = { _, _ -> },
 ) {
     // Per-app picker search (1.3.5): filters the list below by app
     // name or package name; filtering never changes the selection.
@@ -521,7 +551,248 @@ fun TuneScreen(
             }
         }
 
+        // --- Chromecast fixes (1.3.9, issue #9) ----------------------
+        item {
+            Text(
+                "Chromecast fixes",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "One switch per fix from the 1.3.9 Chromecast repair. " +
+                            "All on is the fixed behaviour. If a Chromecast " +
+                            "still won't connect, turn them off one at a time " +
+                            "and tap again after each — the one that fixes it " +
+                            "names the culprit. Order: keep discovering, async " +
+                            "setup, media-client wait, one entry per device, " +
+                            "end stuck sessions last.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CastFixRow(
+                        "End stuck sessions",
+                        "If a Chromecast connect hangs, end the half-started " +
+                            "session so the next tap starts clean instead of " +
+                            "failing instantly.",
+                        castFixEndZombie, onCastFixEndZombie,
+                    )
+                    CastFixRow(
+                        "Wait for the media client",
+                        "After a session starts, wait up to 5 s for its media " +
+                            "client before giving up.",
+                        castFixWaitForClient, onCastFixWaitForClient,
+                    )
+                    CastFixRow(
+                        "Async Cast setup",
+                        "Initialise the Cast framework the way Google " +
+                            "documents it, once at startup, instead of lazily " +
+                            "on first tap.",
+                        castFixAsyncInit, onCastFixAsyncInit,
+                    )
+                    CastFixRow(
+                        "One entry per device",
+                        "List each Chromecast once, keyed by its stable " +
+                            "device id, instead of once per route.",
+                        castFixDedupeByDeviceId, onCastFixDedupeByDeviceId,
+                    )
+                    CastFixRow(
+                        "Keep discovering while casting",
+                        "Keep Cast discovery running while the cast service " +
+                            "lives, so routes don't vanish between taps.",
+                        castFixStandingDiscovery, onCastFixStandingDiscovery,
+                    )
+                    CastFixRow(
+                        "Strict main-thread hops",
+                        "Fail a connect fast with the hop's name when the " +
+                            "main thread doesn't answer in 10 s, instead of " +
+                            "hanging 20 s.",
+                        castFixMainHopTimeout, onCastFixMainHopTimeout,
+                    )
+                }
+            }
+        }
+
+        // --- Sonos PTP watchdog (1.3.13) ------------------------------
+        item {
+            Text(
+                "Sonos PTP timing",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "Sonos speakers need PTP timing. If a Sonos goes " +
+                            "silent mid-song, the watchdog ends the PTP " +
+                            "session and retries it as NTP, then AirPlay 1. " +
+                            "Only Sonos PTP sessions are affected — HomePod, " +
+                            "Apple TV and shairport-sync stay on NTP and " +
+                            "never see this.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CastFixRow(
+                        "PTP watchdog fallback",
+                        "If a Sonos stops answering PTP timing for 5 s, " +
+                            "fall back to NTP, then AirPlay 1, instead of " +
+                            "streaming silence.",
+                        ptpWatchdog, onPtpWatchdog,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CastFixRow(
+                        "Follow speaker address changes",
+                        "If a speaker's network address changes " +
+                            "(router reassigns it), reconnect and " +
+                            "the speaker list follow it to the new " +
+                            "address instead of dialing the old one.",
+                        followAddressChanges, onFollowAddressChanges,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CastFixRow(
+                        "Volume re-rank",
+                        "While another app is playing, briefly re-bump " +
+                            "Airvia's volume session to the top every " +
+                            "20 s so the hardware volume keys keep " +
+                            "reaching the speaker instead of the phone.",
+                        volumeReRank, onVolumeReRank,
+                    )
+                }
+            }
+        }
+
+        // --- Lip-sync trim (1.3.17, issue #8) -------------------------
+        item {
+            Text(
+                "Lip-sync",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "Line a speaker up with video or with another " +
+                            "speaker. Negative pulls its audio earlier, " +
+                            "positive delays it. AirPlay buffers about " +
+                            "1.5 s, so this trims the gap — it can't " +
+                            "remove it entirely. 0 is off. Applies live " +
+                            "while casting and is remembered per speaker.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (lipSyncSpeakers.isEmpty()) {
+                        Text(
+                            "No AirPlay speakers found yet — they appear " +
+                                "here once discovered.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    } else {
+                        for (sp in lipSyncSpeakers) {
+                            LipSyncRow(
+                                name = sp.name,
+                                ms = lipSyncValues[sp.key] ?: 0,
+                                onChange = { ms -> onLipSyncChange(sp, ms) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item { Spacer(Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+private fun CastFixRow(
+    title: String,
+    desc: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun LipSyncRow(name: String, ms: Int, onChange: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            name,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            modifier = Modifier.width(110.dp),
+        )
+        Slider(
+            value = ms.toFloat(),
+            onValueChange = { onChange(it.toInt()) },
+            valueRange = LipSync.MIN_MS.toFloat()..LipSync.MAX_MS.toFloat(),
+            // 10 ms steps across ±500 ms, like CenturyPlay's slider.
+            steps = (LipSync.MAX_MS - LipSync.MIN_MS) / LipSync.STEP_MS - 1,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            when {
+                ms > 0 -> "+$ms ms"
+                ms < 0 -> "$ms ms"
+                else -> "0 ms"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            modifier = Modifier.width(64.dp),
+        )
     }
 }
 

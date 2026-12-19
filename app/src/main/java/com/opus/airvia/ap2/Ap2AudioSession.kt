@@ -1,11 +1,13 @@
 package com.opus.airvia.ap2
 
 import com.opus.airvia.Dmap
+import com.opus.airvia.LipSync
 import com.opus.airvia.LogBus
 import com.opus.airvia.PlaceholderGate
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
@@ -16,14 +18,26 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 /**
+ * The mid-session PTP watchdog tripped (1.3.13): the PTP peer stopped
+ * answering timing, the PTP sender died, or sends kept failing. The
+ * session was torn down cleanly; the engine retries the same speaker
+ * forced-NTP, then RAOP (the AirMusic PTP → NTP → RAOP ladder).
+ * Distinct from [AudioProbeFailed]-style failures so the engine can
+ * tell "PTP died mid-stream" from "never connected".
+ */
+class PtpWatchdogFallback(reason: String) : Exception("PTP watchdog: $reason")
+
+/**
  * AirPlay 2 audio session for the standalone probe (Probe 1.3+).
  *
  * Runs after transient pairing + encrypted OPTIONS succeed:
  *   encrypted GET /info
  *   -> local audio/control/timing UDP sockets
- *   -> binary-plist session SETUP (timingProtocol=NTP, sessionUUID, identity keys)
+ *   -> binary-plist session SETUP (timingProtocol=NTP, or PTP with
+ *      timingPeerInfo for Sonos — 1.3.12, issue #12)
  *   -> event-channel TCP connect + encrypted event responder
  *   -> RECORD (empty, owntone order: before stream SETUP)
+ *   -> SETPEERS (PTP sessions only, OwnTone order)
  *   -> binary-plist stream SETUP (realtime 0x60, ALAC, shk = first 32B of K)
  *   -> NTP timing responder, initial sync, SET_PARAMETER volume 0 dB
  *   -> 10 s 440 Hz tone as ChaCha20-Poly1305-encrypted uncompressed-ALAC RTP
@@ -47,6 +61,24 @@ class Ap2AudioSession(
     private val sampleRate: Int = 44100,
     /** Called once when audio streaming actually starts. */
     private val onStreaming: () -> Unit = {},
+    /**
+     * PTP watchdog fallback (1.3.13): when the PTP session trips the
+     * watchdog mid-stream, retry this one attempt forced to NTP
+     * instead of PTP. Set by the engine for the retry only.
+     */
+    private val forceNtp: Boolean = false,
+    /**
+     * Hosts that demonstrably rejected an NTP session SETUP before
+     * (learned NTP-rejection, 1.3.13): PTP is forced for them. Loaded
+     * from Prefs by the engine; empty on the doctor path.
+     */
+    private val learnedPtpHosts: Set<String> = emptySet(),
+    /** Persist a host that rejected NTP (see [onLearnPtpHost]). */
+    private val onLearnPtpHost: ((String) -> Unit)? = null,
+    /** Drop a host from the learned set (its forced-PTP SETUP was rejected too). */
+    private val onUnlearnPtpHost: ((String) -> Unit)? = null,
+    /** Mid-session PTP watchdog master switch (Prefs, default ON). */
+    private val ptpWatchdogEnabled: Boolean = true,
 ) {
     /** Supplies interleaved 44.1 kHz stereo PCM in 352-frame chunks. */
     interface PcmSource {
@@ -72,6 +104,21 @@ class Ap2AudioSession(
 
     @Volatile
     private var volumeDb: Float = 0.0f
+
+    /**
+     * Per-speaker lip-sync trim (1.3.17, issue #8), ±500 ms: shifts
+     * the sync mapping (0xD4 NTP and 0xD7 PTP announcements alike)
+     * so this receiver plays later (positive) or earlier (negative)
+     * — see [LipSync]. Read by the streaming thread for every sync
+     * packet, so slider changes apply live within a second. 0
+     * (default) leaves every sync packet byte-identical, PTP
+     * sessions included.
+     */
+    @Volatile
+    var delayMs: Int = 0
+        set(value) {
+            field = LipSync.clamp(value)
+        }
 
     /** Set by [setVolumeDb]; consumed by the streaming thread. */
     private val volumeDirty = AtomicBoolean(false)
@@ -250,7 +297,52 @@ class Ap2AudioSession(
     }
     data class RtspResp(val status: Int, val headers: Map<String, String>, val body: ByteArray)
 
+    /**
+     * Send SETPEERS with the fuller peer list. Returns the status.
+     * At play start ([resync] = false) a non-2xx is logged and the
+     * session continues; on resync it throws [AudioProbeFailed].
+     */
+    private fun sendSetPeers(resync: Boolean): Int {
+        val otherPeers = PtpMaster.peerAddresses()
+            .map { it.hostAddress }
+            .filter { it != ptpPeer?.hostAddress && it != localIp }
+        val peersBody = BplistWriter.write(buildSetPeersList(host, localIp, otherPeers))
+        val peersResp = rtsp("SETPEERS", rtspUri, peersBody, "/peer-list-changed")
+        LogBus.log("[$TAG] SETPEERS${if (resync) " (resync)" else ""} -> ${peersResp.status}")
+        if (setPeersFailsSession(peersResp.status, resync)) {
+            throw AudioProbeFailed("audio SETPEERS", "status ${peersResp.status}")
+        }
+        if (peersResp.status / 100 != 2) {
+            LogBus.log(
+                "[$TAG] SETPEERS non-2xx at play start — continuing " +
+                    "(receiver may still play)",
+            )
+        }
+        return peersResp.status
+    }
+
+    /**
+     * Re-send SETPEERS with the current peer list (hard policy: throws
+     * on non-2xx). AirMusic calls this when the peer set changes
+     * mid-session; Airvia has no in-session peer-change signal yet
+     * (the peer set is fixed per session and the master is shared),
+     * so nothing calls it today — it exists, tested, for the day the
+     * engine signals a multi-room peer change. Do not call it from
+     * the streaming thread: it performs an RTSP exchange.
+     */
+    fun resendSetPeers(): Int {
+        if (!usePtp) throw AudioProbeFailed("audio SETPEERS", "not a PTP session")
+        return sendSetPeers(resync = true)
+    }
+
     private class AudioProbeFailed(step: String, reason: String) : Exception("$step: $reason")
+
+    /** True once the mid-session PTP watchdog has tripped (see [PtpMaster.watchdogTripped]). */
+    @Volatile
+    private var ptpWatchdogTripped: String? = null
+
+    /** True when this session's PTP was forced by the learned NTP-rejection set (for the unlearn rule). */
+    private var ptpForcedByLearning = false
 
     private val TAG = "airvia"
     private val sessionId = Random.nextInt(1, Int.MAX_VALUE)
@@ -269,6 +361,19 @@ class Ap2AudioSession(
     private val retransmitsServed = AtomicInteger(0)
     private val eventsAnswered = AtomicInteger(0)
 
+    /**
+     * PTP timing for this session (1.3.12, issue #12): decided in
+     * [run] from the GET /info body — Sonos + feature bit 41 only.
+     * Never true for a non-Sonos receiver, even one advertising bit 41
+     * (HomePod / Apple TV / Mac all do); their proven NTP path is untouched.
+     */
+    @Volatile
+    private var usePtp = false
+
+    /** PTP peer address registered with [PtpMaster], if any. */
+    private var ptpPeer: InetAddress? = null
+    private var ptpPeerAdded = false
+
     // Reference identity headers (owntone/pyatv parity).
     private val dacpId = "A1B2C3D4E5F60718"
     private val activeRemote = "123456789"
@@ -279,7 +384,11 @@ class Ap2AudioSession(
         "Active-Remote" to activeRemote,
         "Client-Instance" to dacpId,
         "X-Apple-Client-Name" to "Airvia",
-    )
+    ).apply {
+        // Sender identity real Apple senders put on every RTSP request
+        // (1.3.11, issue #11) — Sonos 403s handshakes without them.
+        putAll(AppleSenderHeaders.headers(sessionUuid))
+    }
 
     /** Sends an encrypted RTSP request over the paired control channel. */
     private fun rtsp(
@@ -392,26 +501,71 @@ class Ap2AudioSession(
             LogBus.log("[$TAG] audio step 1: encrypted GET /info")
             val info = rtsp("GET", "/info", ByteArray(0), null)
             LogBus.log("[$TAG] GET /info -> ${info.status} (body ${info.body.size}B)")
+            // The body carries the receiver's model/features/deviceID —
+            // the Roam's was thrown away in 1.3.5 (issue #11), leaving
+            // the 403 with no receiver-side evidence at all.
+            LogBus.log("[$TAG] GET /info body: ${formatInfoBody(info.body)}")
             if (info.status / 100 != 2) throw AudioProbeFailed("audio GET /info", "status ${info.status}")
+
+            // -- step 1b: PTP gate (1.3.12, issue #12) -------------------
+            // Decided here, from the /info body — Speaker carries no
+            // manufacturer/features, and this is immune to the
+            // reconnect-path staleness that dropped `et` (see Prefs).
+            val infoDict = runCatching {
+                BplistReader.read(info.body) as? BplistReader.Val.Dict
+            }.getOrNull()
+            val ptpDecision = decideUsePtp(infoDict, learnedPtpHosts, host)
+            usePtp = ptpDecision.usePtp
+            ptpForcedByLearning = ptpDecision.forcedByLearning
+            LogBus.log(
+                "[$TAG] timing decision: manufacturer=${ptpDecision.manufacturer} " +
+                    "features=${ptpDecision.featuresRaw} -> " +
+                    "${if (usePtp) "PTP" else "NTP"} (${ptpDecision.reason})",
+            )
+            // PTP watchdog fallback (1.3.13): this is the engine's one
+            // forced-NTP retry after a watchdog trip. It overrides the
+            // learned forcing too — an explicit retry wins over memory.
+            if (forceNtp && usePtp) {
+                usePtp = false
+                LogBus.log("[$TAG] PTP watchdog fallback: forcing NTP for this attempt")
+            }
 
             // -- step 2: local UDP sockets -------------------------------
             audioSock = DatagramSocket()
             controlSock = DatagramSocket()
-            timingSock = DatagramSocket()
+            // PTP bind probe BEFORE the session SETUP commits to PTP:
+            // the SETUP is what chooses PTP or NTP, so a failed bind
+            // here is the only point an NTP fallback is possible.
+            if (usePtp && !PtpMaster.probeBind()) {
+                LogBus.log(
+                    "[$TAG] Sonos needs PTP — streaming NTP, will be silent " +
+                        "(could not bind UDP 319/320 on this phone)",
+                )
+                usePtp = false
+            } else if (usePtp) {
+                LogBus.log("[$TAG] PTP bound on UDP 319/320")
+            }
+            timingSock = if (usePtp) null else DatagramSocket()
             val audioPort = audioSock.localPort
             val controlPort = controlSock.localPort
-            val timingPort = timingSock.localPort
-            LogBus.log("[$TAG] UDP bound: audio=$audioPort control=$controlPort timing=$timingPort")
+            val timingPort = timingSock?.localPort ?: 0
+            LogBus.log(
+                "[$TAG] UDP bound: audio=$audioPort control=$controlPort " +
+                    if (usePtp) "timing=PTP (319/320)" else "timing=$timingPort",
+            )
 
             // -- step 2b: timing responder (owntone parity) ----------------
             // owntone runs its NTP timing service from init, long before any
             // SETUP. The HomePod starts NTP sync as soon as it sees
             // timingPort in the session SETUP; if nobody answers, the SETUP
             // itself can stall. Start responding now, keep running through
-            // the whole session.
+            // the whole session. Skipped entirely in PTP mode: no
+            // timingPort is advertised, so nothing will ask for NTP, and
+            // the PTP master replaces this responder.
+            if (!usePtp) {
             timingRunning.set(true)
             timingThread = thread(name = "ap2-timing", isDaemon = true) {
-                val tSock = timingSock
+                val tSock = timingSock ?: return@thread
                 val buf = ByteArray(32)
                 tSock.soTimeout = 500
                 while (timingRunning.get()) {
@@ -426,15 +580,60 @@ class Ap2AudioSession(
                             LogBus.log("[$TAG] timing: first request from ${pkt.address}:${pkt.port} answered")
                         }
                     } catch (_: java.net.SocketTimeoutException) { /* loop */ }
-                    catch (_: Exception) { break }
+                    catch (e: Exception) {
+                        // 1.3.13 (bug sweep): this used to break silently —
+                        // one timing-socket error killed the NTP responder
+                        // for the rest of the session with no log line.
+                        // Only log when the responder was still wanted
+                        // (on teardown the socket is closed on purpose).
+                        if (timingRunning.get()) {
+                            LogBus.log("[$TAG] timing responder ended: ${e.message}")
+                        }
+                        break
+                    }
                 }
             }
             LogBus.log("[$TAG] timing responder live on port $timingPort")
+            }
 
             // -- step 3: session SETUP (binary plist) --------------------
             LogBus.log("[$TAG] audio step 2: session SETUP (bplist, uuid=$sessionUuid)")
             val deviceId = "5C:96:9D:88:11:22"
-            val setupPlist = BplistWriter.write(mapOf(
+            // PTP branch (1.3.12, issue #12; OwnTone
+            // payload_make_setup_session_ptp): every existing key except
+            // timingPort (dropped — the receiver never sends NTP requests
+            // in a PTP session), timingProtocol PTP, plus groupUUID and
+            // the timingPeerInfo/timingPeerList pair. NTP branch: today's
+            // plist, byte-identical.
+            val setupPlist = if (usePtp) {
+                val peerInfo: Map<String, Any> = mapOf(
+                    "ID" to PtpMaster.clockUuid,
+                    "DeviceType" to 0,
+                    "ClockID" to PtpMaster.clockId,
+                    "SupportsClockPortMatchingOverride" to false,
+                    "Addresses" to listOf(localIp),
+                )
+                BplistWriter.write(mapOf(
+                    "deviceID" to deviceId,
+                    "sessionUUID" to sessionUuid,
+                    "timingProtocol" to "PTP",
+                    "groupUUID" to UUID.randomUUID().toString().uppercase(),
+                    "timingPeerInfo" to peerInfo,
+                    "timingPeerList" to listOf(peerInfo),
+                    "isMultiSelectAirPlay" to true,
+                    "groupContainsGroupLeader" to false,
+                    "macAddress" to deviceId,
+                    "model" to "iPhone16,2",
+                    "name" to "Airvia",
+                    "osBuildVersion" to "20F66",
+                    "osName" to "iPhone OS",
+                    "osVersion" to "16.5",
+                    "senderSupportsRelay" to false,
+                    "sourceVersion" to "690.7.1",
+                    "statsCollectionEnabled" to false,
+                ))
+            } else {
+                BplistWriter.write(mapOf(
                 "deviceID" to deviceId,
                 "sessionUUID" to sessionUuid,
                 "timingPort" to timingPort,
@@ -451,6 +650,7 @@ class Ap2AudioSession(
                 "sourceVersion" to "690.7.1",
                 "statsCollectionEnabled" to false,
             ))
+            }
             val setupResp = rtsp(
                 "SETUP", rtspUri, setupPlist,
                 "application/x-apple-binary-plist",
@@ -460,6 +660,31 @@ class Ap2AudioSession(
             LogBus.log(
                 "[$TAG] session SETUP -> ${setupResp.status} (body ${setupResp.body.size}B)")
             if (setupResp.status / 100 != 2) {
+                // Learned NTP-rejection (1.3.13, AirMusic l6.L()/V()):
+                // AirMusic's trigger substrings have NO producer in
+                // Airvia's code or logs (grep-verified), so they are NOT
+                // implemented. The verified Airvia-side signature is
+                // this: an NTP session SETUP rejected with 4xx by a
+                // receiver that advertises feature bit 41 (SupportsPTP).
+                // That receiver demonstrably refuses our NTP session
+                // while advertising PTP, so remember its host and force
+                // PTP next time. Transport failures (timeouts, 5xx) are
+                // NOT rejections and never learn. Self-correcting: if a
+                // forced-PTP SETUP is itself 4xx-rejected, the
+                // hypothesis was wrong and the host is unlearned.
+                if (!usePtp && setupResp.status in 400..499 && ptpDecision.bit41Advertised) {
+                    LogBus.log(
+                        "[$TAG] learned: $host rejected NTP SETUP (${setupResp.status}) " +
+                            "but advertises bit 41 — forcing PTP next time",
+                    )
+                    try { onLearnPtpHost?.invoke(host) } catch (_: Exception) {}
+                } else if (usePtp && ptpForcedByLearning && setupResp.status in 400..499) {
+                    LogBus.log(
+                        "[$TAG] learned PTP forcing disproven for $host " +
+                            "(PTP SETUP ${setupResp.status}) — unlearning",
+                    )
+                    try { onUnlearnPtpHost?.invoke(host) } catch (_: Exception) {}
+                }
                 throw AudioProbeFailed(
                     "audio session SETUP",
                     "status ${setupResp.status} body=${setupResp.body.size}B")
@@ -469,6 +694,38 @@ class Ap2AudioSession(
             val eventPort = ((setupRoot.int("eventPort")?.toInt() ?: 0) and 0xFFFF)
             LogBus.log("[$TAG] session SETUP ok, eventPort=$eventPort")
             if (eventPort == 0) throw AudioProbeFailed("audio session SETUP", "no eventPort")
+
+            // -- step 3b: PTP peer from the SETUP response --------------
+            // OwnTone aborts when timingPeerInfo is absent; we follow
+            // centuryplay's fallback (receiver address + loud log — the
+            // master still sends Sync/Announce to the receiver IP and it
+            // may lock on). addPeer starts Sync/Announce immediately.
+            if (usePtp) {
+                val peerInfo = setupRoot.dict("timingPeerInfo")
+                val addresses = peerInfo?.arr("Addresses")?.list
+                    ?.mapNotNull { (it as? BplistReader.Val.Str)?.s }
+                    .orEmpty()
+                LogBus.log(
+                    "[$TAG] SETUP response timingPeerInfo: " +
+                        if (peerInfo != null) "Addresses=$addresses" else "(absent)",
+                )
+                val peerHost = addresses.firstOrNull { it.contains('.') && ':' !in it }
+                    ?: run {
+                        LogBus.log(
+                            "[$TAG] WARNING: SETUP response has no " +
+                                "timingPeerInfo.Addresses — using receiver $host as PTP peer",
+                        )
+                        host
+                    }
+                ptpPeer = try {
+                    InetAddress.getByName(peerHost)
+                } catch (_: Exception) {
+                    InetAddress.getByName(host)
+                }
+                PtpMaster.addPeer(ptpPeer!!)
+                ptpPeerAdded = true
+                LogBus.log("[$TAG] PTP peer ${ptpPeer!!.hostAddress} added (${PtpMaster.summary()})")
+            }
 
             // -- step 4: event channel -----------------------------------
             LogBus.log("[$TAG] audio step 3: event channel -> $host:$eventPort")
@@ -489,6 +746,24 @@ class Ap2AudioSession(
             LogBus.log("[$TAG] RECORD -> ${recordResp.status}")
             if (recordResp.status / 100 != 2) {
                 throw AudioProbeFailed("audio RECORD", "status ${recordResp.status}")
+            }
+
+            // -- step 5b: SETPEERS (PTP only; OwnTone order) ------------
+            // SETUP (session) -> RECORD -> SETPEERS -> SETUP (stream).
+            // Body is a bplist array of strings: [receiver, every PTP
+            // peer we know, sender] (AirMusic z4.L() sends the full peer
+            // list + the receiver's timingPeerInfo address + the local
+            // IP; OwnTone payload_make_setpeers sends [receiver, local
+            // v4, local v6]). Skipped entirely when !usePtp.
+            // Failure policy (1.3.13, AirMusic split): SOFT at play
+            // start — a Sonos that 400s SETPEERS yet would play must not
+            // fail the session (CenturyPlay and AirMusic both continue;
+            // 1.3.12 threw). HARD on resync ([resendSetPeers]): a
+            // mid-session peer change that the receiver rejects has not
+            // registered, so that call fails loudly instead.
+            if (usePtp) {
+                LogBus.log("[$TAG] audio step 4b: SETPEERS")
+                sendSetPeers(resync = false)
             }
 
             // -- step 6: stream SETUP (binary plist) ---------------------
@@ -541,7 +816,10 @@ class Ap2AudioSession(
             // NTP value truncated to 32 bits is garbage the HomePod can't
             // correlate with sync packets -> silence.
             val startTs = Ap2AudioPackets.latencyFor(sampleRate).toULong()
-            LogBus.log("[$TAG] audio step 6: streaming live PCM (ssrc=$ssrc ts0=$startTs)")
+            LogBus.log(
+                "[$TAG] audio step 6: streaming live PCM (ssrc=$ssrc ts0=$startTs) " +
+                    "timing=${if (usePtp) "PTP" else "NTP"}",
+            )
             streamAudio(
                 audioSock, controlSock, timingSock,
                 dataPort, serverControlPort, ssrc, startTs,
@@ -555,8 +833,22 @@ class Ap2AudioSession(
             } catch (e: Exception) {
                 LogBus.log("[$TAG] TEARDOWN failed (session already gone?): ${e.message}")
             }
+            // PTP watchdog fallback (1.3.13): the session was torn down
+            // cleanly above; now fail distinctly so the engine retries
+            // forced-NTP instead of treating this as a plain failure.
+            ptpWatchdogTripped?.let { reason ->
+                throw PtpWatchdogFallback(reason)
+            }
             LogBus.log("[$TAG] AP2 session ended — audio streamed to HomePod")
         } finally {
+            if (ptpPeerAdded) {
+                try { PtpMaster.removePeer(ptpPeer!!) } catch (_: Exception) {}
+                LogBus.log("[$TAG] PTP peer removed (${PtpMaster.summary()})")
+            } else {
+                // Probe succeeded but the session never registered a peer
+                // (SETUP failed): hand the 319/320 sockets back.
+                PtpMaster.discardProbeSockets()
+            }
             eventRunning.set(false)
             timingRunning.set(false)
             try { eventThread?.join(1000) } catch (_: Exception) {}
@@ -669,7 +961,7 @@ class Ap2AudioSession(
     private fun streamAudio(
         audioSock: DatagramSocket,
         controlSock: DatagramSocket,
-        timingSock: DatagramSocket,
+        timingSock: DatagramSocket?,
         dataPort: Int,
         serverControlPort: Int,
         ssrc: Long,
@@ -743,9 +1035,32 @@ class Ap2AudioSession(
             // until it closed the control channel at ~36 s.
             val epochNtp = Ap2AudioPackets.ntpNow()
             fun syncNtpFor(rtpTs: ULong): ULong =
-                Ap2AudioPackets.syncNtp(epochNtp, startTs, rtpTs, sampleRate)
+                // Lip-sync trim (1.3.17, issue #8): shift the epoch
+                // by the per-speaker offset. The signed offset wraps
+                // correctly in ULong arithmetic (epoch >> offset);
+                // 0 ms adds 0 — byte-identical sync packets.
+                Ap2AudioPackets.syncNtp(
+                    epochNtp + LipSync.offsetNtp(delayMs).toULong(),
+                    startTs, rtpTs, sampleRate,
+                )
 
-            val sync0 = Ap2AudioPackets.syncPacket(true, startTs.toLong(), Ap2AudioPackets.latencyFor(sampleRate).toLong(), syncNtpFor(startTs))
+            /** 0xD7 time announcement in PTP mode, 0xD4 sync otherwise. */
+            fun syncFor(first: Boolean, rtpTs: Long): ByteArray {
+                if (!usePtp) {
+                    return Ap2AudioPackets.syncPacket(
+                        first, rtpTs, Ap2AudioPackets.latencyFor(sampleRate).toLong(),
+                        syncNtpFor(rtpTs.toULong()))
+                }
+                val (ptpClock, ptpTime) = PtpMaster.timeAnnouncement(PtpClock.nowNanos())
+                return Ap2AudioPackets.ptpSyncPacket(
+                    first, rtpTs, Ap2AudioPackets.latencyFor(sampleRate).toLong(),
+                    // Lip-sync trim on the PTP announcement too
+                    // (CenturyPlay shifts both sync forms); 0 ms is
+                    // byte-identical.
+                    ptpTime + LipSync.offsetPtpNanos(delayMs), ptpClock)
+            }
+
+            val sync0 = syncFor(true, startTs.toLong())
             run {
                 val hex = sync0.joinToString("") { "%02x".format(it) }
                 LogBus.log("[$TAG] DIAG sync0 hex20=$hex")
@@ -768,6 +1083,7 @@ class Ap2AudioSession(
 
             var lastSyncMs = System.currentTimeMillis()
             var lastFeedbackMs = 0L
+            var lastPtpDiagMs = 0L
             var lastControlFlushMs = 0L
             var controlFailures = 0
             var seq = 1
@@ -832,9 +1148,27 @@ class Ap2AudioSession(
                 if (nowMs - lastSyncMs >= 1000) {
                     lastSyncMs = nowMs
                     val rtpTs = startTs + framesSent.toULong()
-                    val sp = Ap2AudioPackets.syncPacket(
-                        false, rtpTs.toLong(), Ap2AudioPackets.latencyFor(sampleRate).toLong(), syncNtpFor(rtpTs))
+                    val sp = syncFor(false, rtpTs.toLong())
                     controlSock.send(DatagramPacket(sp, sp.size, serverControlAddr))
+                }
+                // Mid-session PTP watchdog (1.3.13, AirMusic l6.G()):
+                // a PTP peer that sends no timing packets within 5 s,
+                // or a dead PTP sender, means the timing the receiver
+                // needs is gone — end the session so the engine can
+                // retry forced-NTP, then RAOP. Gated to PTP sessions
+                // only: NTP sessions (HomePod / shairport / Apple TV)
+                // never reach this branch.
+                if (usePtp && ptpWatchdogEnabled && ptpPeer != null) {
+                    val trip = PtpMaster.watchdogTripped(ptpPeer!!)
+                    if (trip != null) {
+                        LogBus.log("[$TAG] PTP watchdog tripped: $trip — ending session for NTP fallback")
+                        ptpWatchdogTripped = trip
+                        break
+                    }
+                }
+                if (usePtp && nowMs - lastPtpDiagMs >= 10_000) {
+                    lastPtpDiagMs = nowMs
+                    LogBus.log("[$TAG] PTP: ${PtpMaster.summary()}")
                 }
                 if (nowMs - lastFeedbackMs >= 2000) {
                     lastFeedbackMs = nowMs
@@ -890,7 +1224,141 @@ class Ap2AudioSession(
                     "controlPackets=${controlPacketsSeen.get()} " +
                     "retransmits=${retransmitsServed.get()} " +
                     "eventsAnswered=${eventsAnswered.get()} " +
-                    "silencePackets=$silenceSent")
+                    "silencePackets=$silenceSent " +
+                    if (usePtp) "ptp=[${PtpMaster.summary()}]" else "timing=NTP",
+            )
+        }
+    }
+
+    companion object {
+        /** PTP gate decision, with the inputs it was made from (for the log). */
+        data class PtpDecision(
+            val usePtp: Boolean,
+            val manufacturer: String?,
+            val featuresRaw: String?,
+            val reason: String,
+            /** The receiver advertises feature bit 41 (SupportsPTP) — the learn trigger reads this. */
+            val bit41Advertised: Boolean = false,
+            /** True when PTP was forced by the learned NTP-rejection set, not by the Sonos gate. */
+            val forcedByLearning: Boolean = false,
+        )
+
+        /**
+         * SETPEERS failure policy (1.3.13, AirMusic z4.f() vs l6.r()):
+         * soft at play start (a non-2xx is logged and the session
+         * continues), hard on resync (a non-2xx fails). Pure — unit-tested.
+         */
+        internal fun setPeersFailsSession(status: Int, resync: Boolean): Boolean =
+            resync && status / 100 != 2
+
+        /**
+         * The SETPEERS peer list (1.3.13): [receiver, every other PTP peer
+         * we know, sender], deduplicated, receiver first (AirMusic's fuller
+         * list; OwnTone's [receiver, local v4, local v6] is the single-peer
+         * case of it). Pure — unit-tested.
+         */
+        internal fun buildSetPeersList(receiverHost: String, senderIp: String, otherPeers: List<String>): List<String> =
+            (listOf(receiverHost) + otherPeers + listOf(senderIp)).distinct()
+
+        /**
+         * PTP gate (1.3.12, issue #12; learned forcing 1.3.13): PTP iff
+         * the receiver is a Sonos AND it advertises feature bit 41
+         * (SupportsPTP). Bit 41 alone is wrong — Apple TV / Mac /
+         * HomePod all advertise it, and their proven NTP path must not
+         * flip. If /info has no features key, manufacturer alone
+         * decides (Sonos → PTP); if Sonos but bit 41 is 0, NTP
+         * (pre-PTP Sonos). A host in [learnedPtpHosts] forces PTP
+         * regardless: it demonstrably rejected an NTP session SETUP
+         * before while advertising bit 41. Pure — unit-tested.
+         */
+        internal fun decideUsePtp(
+            info: BplistReader.Val.Dict?,
+            learnedPtpHosts: Set<String> = emptySet(),
+            host: String? = null,
+        ): PtpDecision {
+            val manufacturer = info?.str("manufacturer")
+            val featuresStr = info?.str("features")
+            val featuresInt = info?.int("features")
+            val featuresRaw = featuresStr ?: featuresInt?.toString()
+            val bit41 = when {
+                featuresStr != null -> featuresBit41(featuresStr)
+                featuresInt != null -> ((featuresInt ushr 41) and 1L) == 1L
+                else -> false
+            }
+            if (host != null && host in learnedPtpHosts) {
+                return PtpDecision(
+                    true, manufacturer, featuresRaw,
+                    "learned: this host rejected NTP before", bit41, forcedByLearning = true,
+                )
+            }
+            val isSonos = manufacturer?.equals("Sonos", ignoreCase = true) == true
+            if (!isSonos) {
+                return PtpDecision(false, manufacturer, featuresRaw, "not Sonos", bit41)
+            }
+            if (featuresStr == null && featuresInt == null) {
+                return PtpDecision(true, manufacturer, null, "Sonos, no features advertised", false)
+            }
+            return if (bit41) {
+                PtpDecision(true, manufacturer, featuresRaw, "Sonos + bit 41 (SupportsPTP)", true)
+            } else {
+                PtpDecision(false, manufacturer, featuresRaw, "Sonos but bit 41 (SupportsPTP) is 0", false)
+            }
+        }
+
+        /**
+         * Feature bit 41 (SupportsPTP) of an /info `features` value,
+         * parsed low-word-first: "0xLOW,0xHIGH" → bit 41 is bit 9 of
+         * HIGH (centuryplay parseFeatures / OwnTone features_map).
+         * A single word is treated as the whole 64-bit value.
+         * Pure — unit-tested.
+         */
+        internal fun featuresBit41(raw: String): Boolean {
+            return try {
+                val parts = raw.split(",").map { it.trim() }
+                val v = if (parts.size >= 2) parseHexOrDec(parts[1]) else parseHexOrDec(parts[0])
+                val bit = if (parts.size >= 2) 9 else 41
+                ((v ushr bit) and 1L) == 1L
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun parseHexOrDec(s: String): Long {
+            val t = s.trim()
+            return if (t.startsWith("0x", ignoreCase = true)) {
+                java.lang.Long.parseUnsignedLong(t.substring(2), 16)
+            } else {
+                t.toLong()
+            }
+        }
+
+        /**
+         * One-line summary of a GET /info body for diagnostics (1.3.11,
+         * issue #11): the body is a bplist — list model / manufacturer /
+         * deviceID / features when parseable, else the size and reason.
+         * Pure — unit-tested without sockets.
+         */
+        internal fun formatInfoBody(body: ByteArray): String {
+            if (body.isEmpty()) return "(empty)"
+            return try {
+                val dict = BplistReader.read(body) as? BplistReader.Val.Dict
+                    ?: return "(not a bplist dict, ${body.size}B)"
+                val keys = listOf(
+                    "model", "manufacturer", "deviceID", "features",
+                    "name", "srcvers", "osVersion",
+                )
+                val parts = keys.mapNotNull { k ->
+                    val s = dict.str(k) ?: dict.int(k)?.toString()
+                    if (s != null) "$k=$s" else null
+                }
+                if (parts.isEmpty()) {
+                    "(dict keys=${dict.map.keys.joinToString(",").take(120)})"
+                } else {
+                    parts.joinToString(" ").take(400)
+                }
+            } catch (_: Exception) {
+                "(unparsable bplist, ${body.size}B)"
+            }
         }
     }
 }

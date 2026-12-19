@@ -12,8 +12,8 @@ android {
         applicationId = "com.opus.airvia"
         minSdk = 29
         targetSdk = 34
-        versionCode = 16
-        versionName = "1.3.5"
+        versionCode = 30
+        versionName = "1.3.19"
     }
 
     buildTypes {

@@ -25,6 +25,37 @@ data class Speaker(val name: String, val host: String, val port: Int) {
      */
     var deviceId: String? = null
 
+    /**
+     * mDNS TXT `pi` (pairing identity), when advertised (1.3.18,
+     * issue #11): fallback identity for address re-resolution on
+     * receivers whose `_airplay` TXT lacks `deviceid`. Matching
+     * only — never key material (adopting it into [pairKey] would
+     * change existing store keys; that is Phase B territory).
+     */
+    var pi: String? = null
+
+    /**
+     * mDNS TXT `features` (`ft`) of the `_airplay._tcp` service, when
+     * advertised ("0xLOW,0xHIGH"). Gates the AP2 auth-setup step
+     * (feature bit 26, 1.3.13) and is read at connect time — NOT
+     * persisted per session beyond the remembered-speaker store, like
+     * `et` (see Prefs.saveLastSpeaker).
+     */
+    var features: String? = null
+
+    /** mDNS TXT `model` (`am`) of the receiver, when advertised (e.g. "AirPort10,115"). */
+    var model: String? = null
+
+    /**
+     * mDNS TXT `pw` / `sf` / `flags` (1.3.19, issue #13 round 2):
+     * captured for route-log diagnostics ONLY — clone TXT is a
+     * static template (Prowise advertises pw=0/sf=0x4 yet 401s),
+     * so these never gate routing, prompting, or pairing.
+     */
+    var pw: String? = null
+    var sf: String? = null
+    var flags: String? = null
+
     /** Stable key for the persistent-pairing credential store. */
     val pairKey: String
         get() = deviceId?.takeIf { it.isNotBlank() } ?: "$name|$host"
@@ -49,6 +80,17 @@ data class Speaker(val name: String, val host: String, val port: Int) {
 
     /** Chromecast MediaRouter route id (kind == CHROMECAST). */
     var castRouteId: String? = null
+
+    /**
+     * Stable Cast device id (`CastDevice.getDeviceId()`, kind ==
+     * CHROMECAST). Unlike the route id, which is per-(provider,
+     * descriptor) and changes across discovery cycles, the device id
+     * identifies the physical device — it is the dedupe/match key for
+     * Chromecast speakers (1.3.9, issue #9: one device appeared twice
+     * because two Cast routes share it). Carried across the service
+     * Intent by SpeakerWire, like castRouteId.
+     */
+    var castDeviceId: String? = null
 
     /** Stable identity used for session maps and per-speaker prefs. */
     val key: String
@@ -82,6 +124,15 @@ enum class SpeakerKind { AIRPLAY, DLNA, CHROMECAST }
  */
 class SpeakerDiscovery(
     context: Context,
+    /**
+     * "Follow speaker address changes" Tune toggle (1.3.18, issue
+     * #11 Phase A): covers moved-device eviction + deviceId merge
+     * grouping here, and the live re-resolve swap in MainActivity.
+     * Default ON; read per publish/resolve so one flip bisects a
+     * regression without a rebuild. Declared before [onChanged]
+     * so trailing-lambda call sites still bind to it.
+     */
+    private val followAddressChanges: () -> Boolean = { true },
     private val onChanged: (List<Speaker>) -> Unit,
 ) {
     private val app = context.applicationContext
@@ -111,9 +162,18 @@ class SpeakerDiscovery(
         }
 
         override fun onServiceLost(info: NsdServiceInfo) {
+            val lostIsRaop = info.serviceType?.contains("_raop") == true
             synchronized(byEndpoint) {
+                // 1.3.18 (issue #11 A3): filter by service type as
+                // well as name, so a late lost event for the old
+                // address of one service cannot evict the fresh
+                // sibling entry (or a same-name speaker's other
+                // service). Toggle OFF keeps today's name-only rule.
                 val gone = byEndpoint.values.filter {
-                    it.name == cleanName(info.serviceName)
+                    serviceLostMatches(
+                        it, cleanName(info.serviceName), lostIsRaop,
+                        followAddressChanges(),
+                    )
                 }
                 gone.forEach { byEndpoint.remove(endpoint(it.host, it.port)) }
                 if (gone.isNotEmpty()) publish()
@@ -291,26 +351,115 @@ class SpeakerDiscovery(
                         } catch (_: Exception) {
                             null
                         }
+                        // 1.3.13: `features` (`ft`, else `features`) and
+                        // `model` (`am`) gate the AP2 auth-setup step
+                        // (feature bit 26 / AirPort10,115) at connect
+                        // time. Same capture pattern as `et`/`deviceid`.
+                        val features = try {
+                            info.attributes["ft"]?.toString(Charsets.UTF_8)
+                                ?: info.attributes["features"]?.toString(Charsets.UTF_8)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val model = try {
+                            info.attributes["am"]?.toString(Charsets.UTF_8)
+                                ?: info.attributes["model"]?.toString(Charsets.UTF_8)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        // 1.3.18 (issue #11 A1): `pi` pairing identity,
+                        // fallback match key for address re-resolution.
+                        val pi = try {
+                            info.attributes["pi"]?.toString(Charsets.UTF_8)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        // 1.3.19 (issue #13): pw/sf/flags for the
+                        // route log only — never a gate (clone TXT
+                        // contradicts the wire: pw=0 yet 401).
+                        fun txt(key: String): String? = try {
+                            info.attributes[key]?.toString(Charsets.UTF_8)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val pw = txt("pw")
+                        val sf = txt("sf")
+                        val flags = txt("flags")
                         synchronized(byEndpoint) {
                             val existing = byEndpoint[key]
                             // Prefer the name without the "MAC@" prefix.
+                            val entry: Speaker
                             if (existing == null || existing.name.contains("@")) {
-                                byEndpoint[key] = Speaker(name, host, info.port).apply {
+                                entry = Speaker(name, host, info.port).apply {
                                     this.et = et
                                     this.deviceId = deviceId
+                                    this.pi = pi
+                                    this.features = features
+                                    this.model = model
+                                    this.pw = pw
+                                    this.sf = sf
+                                    this.flags = flags
                                     this.isRaopService = isRaop
                                 }
+                                byEndpoint[key] = entry
                             } else {
+                                entry = existing
                                 if (existing.et == null && et != null) {
                                     existing.et = et
                                 }
                                 if (existing.deviceId == null && deviceId != null) {
                                     existing.deviceId = deviceId
                                 }
+                                if (existing.pi == null && pi != null) {
+                                    existing.pi = pi
+                                }
+                                if (existing.features == null && features != null) {
+                                    existing.features = features
+                                }
+                                if (existing.model == null && model != null) {
+                                    existing.model = model
+                                }
+                                if (existing.pw == null && pw != null) {
+                                    existing.pw = pw
+                                }
+                                if (existing.sf == null && sf != null) {
+                                    existing.sf = sf
+                                }
+                                if (existing.flags == null && flags != null) {
+                                    existing.flags = flags
+                                }
+                                // Re-put so LinkedHashMap order tracks
+                                // resolve freshness (1.3.18, issue #11
+                                // A3): last = freshest, which the
+                                // merge prefers for duplicates.
+                                byEndpoint.remove(key)
+                                byEndpoint[key] = existing
+                            }
+                            // Moved-device eviction (1.3.18, issue
+                            // #11 A3): the same deviceId at a
+                            // different host is the stale entry of a
+                            // DHCP move — balupton's Roam .29 -> .67
+                            // and his mini .10/.20 duplicates.
+                            val evicted = evictMovedDevice(
+                                byEndpoint, entry, followAddressChanges(),
+                            )
+                            for (stale in evicted) {
+                                LogBus.log(
+                                    "[discover] '${stale.name}' moved " +
+                                        "${stale.host} -> ${entry.host} " +
+                                        "(deviceid ${entry.deviceId}) — " +
+                                        "evicting stale entry",
+                                )
                             }
                             publish()
                         }
-                        LogBus.log("[discover] '$name' @ $host:${info.port}")
+                        // 1.3.11, issue #11: log the whole TXT record —
+                        // the Roam's `et` was unknown from the old log
+                        // because only `et`/`deviceid` were captured.
+                        LogBus.log(
+                            "[discover] '$name' @ $host:${info.port} " +
+                                "txt=${formatTxtRecord(info.attributes)}",
+                        )
                     }
                     resolveNext()
                 }
@@ -328,13 +477,25 @@ class SpeakerDiscovery(
 
     private fun publish() {
         val raw = synchronized(byEndpoint) { byEndpoint.values.toList() }
-        onChanged(mergeDeviceSpeakers(raw))
+        onChanged(mergeDeviceSpeakers(raw, followAddressChanges()))
     }
 
     private fun endpoint(host: String, port: Int) = "$host:$port"
 
     private fun cleanName(raw: String): String =
         if (raw.contains("@")) raw.substringAfterLast("@").trim() else raw.trim()
+}
+
+/**
+ * One-line rendering of an mDNS TXT record for diagnostics (1.3.11,
+ * issue #11). Values are UTF-8 decoded and capped at 64 chars so one
+ * chatty record can't flood the log. Pure — unit-tested.
+ */
+internal fun formatTxtRecord(attributes: Map<String, ByteArray>): String {
+    if (attributes.isEmpty()) return "{}"
+    return attributes.entries.joinToString(", ", "{", "}") { (k, v) ->
+        "$k=${String(v, Charsets.UTF_8).take(64)}"
+    }
 }
 
 /**
@@ -345,24 +506,63 @@ class SpeakerDiscovery(
  * [Speaker.raopPort] / [Speaker.raopEt] so the RAOP failover can aim at
  * the right endpoint. Devices advertising only one service pass through
  * unchanged. First-seen device order is preserved.
+ *
+ * 1.3.18 (issue #11 A3): with [followAddressChanges] on, entries
+ * carrying a `deviceId` group by that identity instead of host+name,
+ * so raw duplicates of a moved device that survive eviction still
+ * publish once, preferring the most recently resolved entry (raw
+ * order tracks resolve freshness — see the re-put in resolveNext).
+ * A RAOP sibling only contributes [Speaker.raopPort] when it sits on
+ * the primary's host (split-service); a stale sibling at the old
+ * address must not aim the failover at a port on the new host.
  */
-internal fun mergeDeviceSpeakers(raw: List<Speaker>): List<Speaker> {
+internal fun mergeDeviceSpeakers(
+    raw: List<Speaker>,
+    followAddressChanges: Boolean = true,
+): List<Speaker> {
     val groups = LinkedHashMap<String, MutableList<Speaker>>()
     for (sp in raw) {
-        val key = "${sp.host.lowercase()}|${sp.name.lowercase()}"
+        val id = sp.deviceId?.takeIf { it.isNotBlank() }
+        val key = if (followAddressChanges && id != null) {
+            "id:${id.lowercase()}"
+        } else {
+            "${sp.host.lowercase()}|${sp.name.lowercase()}"
+        }
         groups.getOrPut(key) { ArrayList() }.add(sp)
     }
     val out = ArrayList<Speaker>(groups.size)
     for (group in groups.values) {
-        val airplay = group.firstOrNull { !it.isRaopService }
-        val raop = group.firstOrNull { it.isRaopService }
-        val primary = airplay ?: raop ?: continue
+        // Freshest entry wins when following address changes (raw
+        // order = resolve order); otherwise first-seen, as before.
+        val airplay = if (followAddressChanges) {
+            group.lastOrNull { !it.isRaopService }
+        } else {
+            group.firstOrNull { !it.isRaopService }
+        }
+        val primary = airplay ?: if (followAddressChanges) {
+            group.lastOrNull { it.isRaopService }
+        } else {
+            group.firstOrNull { it.isRaopService }
+        } ?: continue
+        // RAOP sibling: prefer one on the primary's host (the real
+        // split-service endpoint), freshest first.
+        val raops = group.filter { it.isRaopService }
+        val raop = raops.lastOrNull { it.host == primary.host }
+            ?: if (followAddressChanges) raops.lastOrNull() else raops.firstOrNull()
         val merged = Speaker(primary.name, primary.host, primary.port)
         merged.kind = primary.kind
         merged.et = primary.et ?: raop?.et
         merged.deviceId = primary.deviceId ?: raop?.deviceId
+        merged.pi = primary.pi ?: raop?.pi
+        merged.features = primary.features ?: raop?.features
+        merged.model = primary.model ?: raop?.model
+        merged.pw = primary.pw ?: raop?.pw
+        merged.sf = primary.sf ?: raop?.sf
+        merged.flags = primary.flags ?: raop?.flags
         merged.isRaopService = primary.isRaopService
-        if (airplay != null && raop != null && raop.port != primary.port) {
+        if (airplay != null && raop != null && raop.host == primary.host &&
+            raop.port != primary.port
+        ) {
             merged.raopPort = raop.port
             merged.raopEt = raop.et
         }
@@ -370,3 +570,106 @@ internal fun mergeDeviceSpeakers(raw: List<Speaker>): List<Speaker> {
     }
     return out
 }
+
+/**
+ * Live re-resolve swap (1.3.18, issue #11 A2): return the LIVE
+ * discovery object for the speaker the user tapped / the remembered
+ * reconnect card, so a DHCP move since it was saved cannot strand
+ * the connect on a dead address (balupton: card held .29, discovery
+ * had the Roam at .67 all session). Returns the live object itself,
+ * never a mutated copy of [sp]; returns [sp] unchanged when no live
+ * entry provably is the same device. Match order:
+ *  (a) non-blank `deviceId` equal (case-insensitive);
+ *  (b) non-blank `pi` equal;
+ *  (c) exact host+name (today's behaviour);
+ *  (d) unique-name rescue for pre-fix remembered speakers (no
+ *      deviceId/pi stored): exactly one live AirPlay speaker with
+ *      that name and a compatible model (both null or equal) —
+ *      this heals balupton's stored speaker on the first fixed
+ *      build.
+ * Guards: a manual-IP speaker (`name == host`) is never swapped
+ * (intentionally literal); never swap across kinds; an ambiguous
+ * name (≥2 live) dials as tapped. Pure — unit-tested.
+ */
+internal fun resolveLiveSpeaker(sp: Speaker, live: List<Speaker>): Speaker {
+    if (sp.kind != SpeakerKind.AIRPLAY) return sp
+    if (sp.name == sp.host) return sp
+    val candidates = live.filter { it.kind == sp.kind }
+    sp.deviceId?.takeIf { it.isNotBlank() }?.let { id ->
+        candidates.firstOrNull {
+            it.deviceId?.equals(id, ignoreCase = true) == true
+        }?.let { return it }
+    }
+    sp.pi?.takeIf { it.isNotBlank() }?.let { pi ->
+        candidates.firstOrNull {
+            it.pi?.equals(pi, ignoreCase = true) == true
+        }?.let { return it }
+    }
+    candidates.firstOrNull {
+        it.host.equals(sp.host, ignoreCase = true) && it.name == sp.name
+    }?.let { return it }
+    val sameName = candidates.filter { it.name.equals(sp.name, ignoreCase = true) }
+    if (sameName.size == 1) {
+        val only = sameName[0]
+        val modelOk = (sp.model == null && only.model == null) ||
+            (sp.model != null && only.model != null &&
+                sp.model.equals(only.model, ignoreCase = true))
+        if (modelOk) return only
+    }
+    return sp
+}
+
+/**
+ * Moved-device eviction (1.3.18, issue #11 A3): when a service
+ * resolves carrying a `deviceId`, evict stale [byEndpoint] entries
+ * of the same device at a DIFFERENT host (the DHCP-move duplicate:
+ * balupton-mini .10/.20). Same host on a different port is
+ * split-service (Kodi) and is kept. A same-name RAOP sibling with
+ * no deviceId at a different host is the moved device's other
+ * service and is evicted too (a same-name different device at the
+ * old host is the accepted, logged risk). No deviceId on the
+ * resolved entry, or the toggle off, evicts nothing — no-deviceId
+ * entries are never evicted by this rule. Returns the evicted
+ * entries for logging. Pure over the map — unit-tested.
+ */
+internal fun evictMovedDevice(
+    byEndpoint: LinkedHashMap<String, Speaker>,
+    resolved: Speaker,
+    followAddressChanges: Boolean,
+): List<Speaker> {
+    if (!followAddressChanges) return emptyList()
+    val id = resolved.deviceId?.takeIf { it.isNotBlank() } ?: return emptyList()
+    val resolvedKey = "${resolved.host}:${resolved.port}"
+    val stale = byEndpoint.entries.filter { (key, entry) ->
+        if (key == resolvedKey) return@filter false
+        if (entry.host.equals(resolved.host, ignoreCase = true)) {
+            return@filter false
+        }
+        val entryId = entry.deviceId?.takeIf { it.isNotBlank() }
+        when {
+            entryId != null -> entryId.equals(id, ignoreCase = true)
+            // RAOP sibling of the moved device at its old address.
+            !resolved.isRaopService && entry.isRaopService &&
+                entry.name.equals(resolved.name, ignoreCase = true) -> true
+            else -> false
+        }
+    }
+    stale.forEach { byEndpoint.remove(it.key) }
+    return stale.map { it.value }
+}
+
+/**
+ * `onServiceLost` match predicate (1.3.18, issue #11 A3): with
+ * address-following on, a lost event only evicts entries of the
+ * same service type, so a late lost for one service cannot evict
+ * the fresh sibling. Toggle off keeps today's name-only rule.
+ * Pure — unit-tested.
+ */
+internal fun serviceLostMatches(
+    entry: Speaker,
+    cleanName: String,
+    lostIsRaopService: Boolean,
+    followAddressChanges: Boolean,
+): Boolean =
+    entry.name == cleanName &&
+        (!followAddressChanges || entry.isRaopService == lostIsRaopService)
