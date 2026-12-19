@@ -16,14 +16,48 @@ android {
         versionName = "1.3.19"
     }
 
+    // Release signing: the shipped APKs use one long-lived keystore (a different
+    // cert would stop users updating in place), so it is never the machine debug
+    // key. Supply it via Gradle properties (-P / ~/.gradle/gradle.properties) or
+    // environment variables:
+    //   AIRVIA_KEYSTORE            path to the keystore file
+    //   AIRVIA_KEYSTORE_PASSWORD   store password
+    //   AIRVIA_KEY_ALIAS           key alias
+    //   AIRVIA_KEY_PASSWORD        key password (defaults to the store password)
+    fun signingProp(name: String): String? =
+        (project.findProperty(name) as String?) ?: System.getenv(name)
+
+    val releaseKeystore = signingProp("AIRVIA_KEYSTORE")
+    if (releaseKeystore != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = signingProp("AIRVIA_KEYSTORE_PASSWORD")
+                keyAlias = signingProp("AIRVIA_KEY_ALIAS")
+                keyPassword = signingProp("AIRVIA_KEY_PASSWORD") ?: signingProp("AIRVIA_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Sideloaded APK, signed with the standard Android debug key
-            // (same as the previous shell build). Set KEYSTORE-based signing
-            // here if a real release key is ever introduced.
-            signingConfig = signingConfigs.getByName("debug")
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                logger.warn("AIRVIA_KEYSTORE not set: release APK will be UNSIGNED (app-release-unsigned.apk)")
+            }
         }
+    }
+
+    packaging {
+        resources {
+            // lifecycle-common and kotlinx-coroutines both ship commonMain/... entries
+            excludes += "/commonMain/**"
+            excludes += "/META-INF/versions/**/OSGI-INF/MANIFEST.MF"
+        }
+        // minSdk 29 defaults to stored (uncompressed) dex, which doubles the APK size
+        dex { useLegacyPackaging = true }
     }
 
     compileOptions {
