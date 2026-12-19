@@ -62,15 +62,25 @@ Android-to-speaker casting apps have been around for years, but:
 
 ## Building
 
-No Gradle — a single shell script (JDK 17 + Android SDK 34 +
-kotlin-compiler-embeddable 2.1.0):
+**Release gate:** the manual shell build (`./build.sh`, `scripts/`) plus the
+JVM self-tests in `tests/` remain the release gate.
+
+**Gradle (Kotlin 2.1, AGP 8.7, Compose)** needs JDK 17+ and the Android SDK
+(platform 34, build-tools 34.0.0):
 
 ```sh
-./build.sh
+./build-gradle.sh         # finds JDK/SDK, builds app/build/outputs/apk/release/
+./gradlew assembleDebug   # or use Gradle directly / open the folder in Android Studio
+./gradlew testDebugUnitTest   # JUnit port of the self-tests (app/src/test/kotlin/selftests/)
 ```
 
-JVM self-tests for the crypto/protocol stack and the 48→44.1 kHz
-resampler live in `tests/` and run on any JVM.
+If the SDK isn't auto-detected, export `ANDROID_HOME` or create
+`local.properties` with `sdk.dir=/path/to/sdk`.
+
+Release APKs are signed with your own keystore, supplied through Gradle
+properties or environment variables: `AIRVIA_KEYSTORE`,
+`AIRVIA_KEYSTORE_PASSWORD`, `AIRVIA_KEY_ALIAS` and optionally
+`AIRVIA_KEY_PASSWORD`. Without them `assembleRelease` produces an unsigned APK.
 
 ## How it works
 
