@@ -42,6 +42,17 @@ object PhoneSilencer {
     @Volatile
     private var engaged = false
 
+    /**
+     * Time (uptime ms) the guard last re-zeroed a leaked key, or -1.
+     * 1.3.15: a leak is direct, permission-free proof the volume keys
+     * are going to the phone stream instead of Airvia's session, so
+     * VolumeKeys uses it as one trigger for the session re-rank. The
+     * guard itself is unchanged — it still only zeroes and logs.
+     */
+    @Volatile
+    var lastLeakAtMs: Long = -1
+        private set
+
     private var savedIndex = -1
     private var audioManager: AudioManager? = null
     private var appContext: Context? = null
@@ -52,17 +63,21 @@ object PhoneSilencer {
             if (!engaged) return
             try {
                 val am = audioManager
-                if (am != null &&
-                    am.getStreamVolume(AudioManager.STREAM_MUSIC) != 0
-                ) {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
-                    // Not remembered as a key leak: the cause may be
-                    // the user, another app or an alarm, and a false
-                    // positive would stick across casts.
-                    LogBus.log(
-                        "[silencer] re-zeroed phone media volume " +
-                            "(something raised it while casting)",
-                    )
+                if (am != null) {
+                    // 1.3.14 diagnostics (research §9.3): include the
+                    // level found, so a leaked key is quantifiable.
+                    val level = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    if (level != 0) {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                        // 1.3.15: record the leak for the re-rank
+                        // trigger (VolumeKeys reads this, no permission
+                        // needed — the guard already proved the leak).
+                        lastLeakAtMs = android.os.SystemClock.uptimeMillis()
+                        LogBus.log(
+                            "[silencer] re-zeroed phone media volume from $level " +
+                                "(something raised it while casting)",
+                        )
+                    }
                 }
             } catch (_: Exception) {
             }

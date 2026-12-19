@@ -25,7 +25,21 @@ import java.net.Socket
 object Ap2Pairing {
     private const val TAG = "airvia"
 
-    open class PairingFailed(step: String, reason: String) : Exception("$step: $reason")
+    /** TCP connect bound for every AP2 socket (1.3.18, issue #11 A4). */
+    const val CONNECT_TIMEOUT_MS = 3000
+
+    /**
+     * [connectFailed] (1.3.18, issue #11 A4): the failure was at TCP
+     * connect — the endpoint itself is dead (unreachable / refused /
+     * connect timeout), as opposed to a post-connect pairing/SETUP
+     * refusal. The engine uses it to skip a RAOP fallback that would
+     * dial the same dead host:port. Typed, never string-matched.
+     */
+    open class PairingFailed(
+        step: String,
+        reason: String,
+        val connectFailed: Boolean = false,
+    ) : Exception("$step: $reason")
 
     /**
      * The receiver refused the transient M1 with HTTP 470: it only
@@ -49,21 +63,60 @@ object Ap2Pairing {
         val localIp: String,
     )
 
-    fun connect(host: String, port: Int, readTimeoutMs: Int = 12000): Established {
+    fun connect(
+        host: String,
+        port: Int,
+        readTimeoutMs: Int = 12000,
+        /**
+         * Discovery TXT `features` (`ft`) and `model` (`am`) of the
+         * receiver, when known (1.3.13): they gate the AP2 auth-setup
+         * step below. Null (remembered speaker, doctor path) means no
+         * auth-setup — the pairing bytes are then byte-identical to
+         * 1.3.12.
+         */
+        features: String? = null,
+        model: String? = null,
+    ): Established {
         LogBus.log("[$TAG] step 1: TCP connect $host:$port")
         val socket = Socket()
         try {
-            socket.connect(InetSocketAddress(host, port), 8000)
+            // 3 s connect bound (1.3.18, issue #11 A4): LAN and
+            // routed-VLAN connects complete in ms; the bound only
+            // bites silent-drop networks, where it converts a hang
+            // into the clear unreachable error.
+            socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             socket.soTimeout = readTimeoutMs
         } catch (e: Exception) {
             try { socket.close() } catch (_: Exception) {}
-            throw PairingFailed("step 1 (TCP connect)", e.message ?: e.javaClass.simpleName)
+            throw PairingFailed(
+                "step 1 (TCP connect)", e.message ?: e.javaClass.simpleName,
+                connectFailed = true,
+            )
         }
         LogBus.log("[$TAG] step 1: connected (local ${socket.localAddress.hostAddress})")
         val input = socket.getInputStream()
         val output = socket.getOutputStream()
 
         try {
+            // -- AP2 auth-setup (1.3.13, AirMusic z4.F()) --------------
+            // POST /auth-setup BEFORE pair-verify, gated strictly on
+            // feature bit 26 (MFi auth) or model AirPort10,115. Airvia's
+            // AP2 path never sent it; AirMusic does, OwnTone compiles it
+            // OUT of AP2 entirely, and the Roam completed pair-verify on
+            // 1.3.5 without it — so value is unknown and this is
+            // best-effort by design. Safety proof for the Roam flow:
+            // (a) receivers without the bit get NO new request at all;
+            // (b) the exchange runs on a SEPARATE throwaway socket, so
+            // it cannot desync the pairing connection even if the
+            // response is unparsable; (c) ANY failure logs and pairing
+            // proceeds exactly as before. The pairing socket's bytes
+            // are unchanged either way.
+            if (shouldSendAp2AuthSetup(features, model)) {
+                runCatching { postAuthSetup(host, port) }
+                    .onSuccess { LogBus.log("[$TAG] AP2 auth-setup -> $it (best-effort; response ignored)") }
+                    .onFailure { LogBus.log("[$TAG] AP2 auth-setup failed (${it.message}) — continuing to pairing anyway") }
+            }
+
             // -- pin-start (pyatv parity) --------------------------------
             LogBus.log("[$TAG] step 2a: POST /pair-pin-start (pyatv parity)")
             val pinResp = runCatching {
@@ -184,25 +237,158 @@ object Ap2Pairing {
             "OPTIONS * RTSP/1.0\r\n" +
                 "CSeq: 0\r\n" +
                 "Apple-Challenge: SdX9kFJVxgKVMFof/Znj4Q\r\n" +
+                // Sender identity real Apple senders put on every RTSP
+                // request (1.3.11, issue #11) — same headers as the
+                // audio session; no session id exists yet at this point.
+                "X-Apple-Device-ID: ${AppleSenderHeaders.DEVICE_ID}\r\n" +
+                "X-Apple-ProtocolVersion: ${AppleSenderHeaders.PROTOCOL_VERSION}\r\n" +
                 "\r\n"
         channel.sendFrame(req.toByteArray(Charsets.UTF_8))
         LogBus.log("[$TAG] encrypted OPTIONS sent (${req.length}B plaintext)")
         val plain = channel.readFrame()
         val text = String(plain, Charsets.UTF_8)
         val statusLine = text.lineSequence().firstOrNull() ?: "<empty>"
+        val status = optionsStatus(statusLine)
         LogBus.log("[$TAG] encrypted response: $statusLine")
+        if (status / 100 != 2) {
+            // 1.3.11, issue #11: a non-200 here is a refusal, not a
+            // success — the old code logged "pairing established" and
+            // walked straight into a SETUP the receiver then 403d.
+            // Fail here so the engine falls back to RAOP instead.
+            // Working receivers answer 200, so their path is unchanged.
+            LogBus.log(
+                "[$TAG] step 5: encrypted OPTIONS refused (HTTP $status) — " +
+                    "not proceeding to SETUP",
+            )
+            throw PairingFailed(
+                "step 5 (OPTIONS)", "receiver refused encrypted OPTIONS (HTTP $status)")
+        }
         LogBus.log("[$TAG] step 5: OPTIONS answered — pairing established")
         return Established(socket, channel, secret, socket.localAddress.hostAddress)
+    }
+
+    /**
+     * AP2 auth-setup gate (1.3.13, AirMusic z4.F()): send POST
+     * /auth-setup before pair-verify iff the receiver advertises
+     * feature bit 26 (MFi auth, 0x4000000) or is an AirPort10,115.
+     * Bit 26 lives in the LOW word of the "0xLOW,0xHIGH" features
+     * value (low-word-first, as in AirPlay2Capabilities/et parsing).
+     * Pure — unit-tested.
+     */
+    internal fun shouldSendAp2AuthSetup(featuresRaw: String?, model: String?): Boolean {
+        if (model == "AirPort10,115") return true
+        if (featuresRaw == null) return false
+        return featuresBit(featuresRaw, 26)
+    }
+
+    /** Feature bit [bit] of a "0xLOW,0xHIGH" (or single-word) features value. Pure — unit-tested. */
+    internal fun featuresBit(raw: String, bit: Int): Boolean {
+        return try {
+            val parts = raw.split(",").map { it.trim() }
+            if (parts.size >= 2) {
+                val word = if (bit < 32) parseHexOrDec(parts[0]) else parseHexOrDec(parts[1])
+                ((word ushr (bit % 32)) and 1L) == 1L
+            } else {
+                ((parseHexOrDec(parts[0]) ushr bit) and 1L) == 1L
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun parseHexOrDec(s: String): Long {
+        val t = s.trim()
+        return if (t.startsWith("0x", ignoreCase = true)) {
+            java.lang.Long.parseUnsignedLong(t.substring(2), 16)
+        } else {
+            t.toLong()
+        }
+    }
+
+    /**
+     * POST /auth-setup on a throwaway connection (see [connect]):
+     * 33-byte body, 0x01 (unencrypted) + a fresh 32-byte X25519 public
+     * key — the same body shape as the RAOP auth-setup
+     * (RaopConnection.buildAuthSetupBody); the key is unverified by
+     * design (pyatv's is a static public constant). Returns the HTTP
+     * status. Throws on any transport/parse failure; the caller treats
+     * that as best-effort and continues to pairing.
+     */
+    internal fun postAuthSetup(host: String, port: Int): Int {
+        val keys = X25519.generateKeyPair()
+        val body = byteArrayOf(0x01) + keys.publicKey
+        val socket = Socket()
+        try {
+            socket.connect(InetSocketAddress(host, port), 3000)
+            socket.soTimeout = 3000
+            val out = socket.getOutputStream()
+            val head =
+                "POST /auth-setup HTTP/1.1\r\n" +
+                    "Host: $host\r\n" +
+                    "User-Agent: AirPlay/550.10\r\n" +
+                    "Content-Type: application/octet-stream\r\n" +
+                    "Content-Length: ${body.size}\r\n" +
+                    "Connection: close\r\n" +
+                    "\r\n"
+            out.write(head.toByteArray(Charsets.UTF_8))
+            out.write(body)
+            out.flush()
+            // Lenient status read: headers only, then drain at most
+            // Content-Length bytes so a body cannot linger (this socket
+            // is thrown away anyway — the pairing connection is never
+            // at risk from this exchange).
+            val input = socket.getInputStream()
+            val headBuf = ByteArrayOutputStream()
+            val window = ByteArray(4)
+            var filled = 0
+            while (true) {
+                val b = input.read()
+                if (b < 0) throw java.io.EOFException("connection closed reading auth-setup response")
+                headBuf.write(b)
+                window[filled % 4] = b.toByte()
+                filled++
+                if (filled >= 4 &&
+                    window[(filled - 4) % 4] == '\r'.code.toByte() &&
+                    window[(filled - 3) % 4] == '\n'.code.toByte() &&
+                    window[(filled - 2) % 4] == '\r'.code.toByte() &&
+                    window[(filled - 1) % 4] == '\n'.code.toByte()
+                ) break
+                if (headBuf.size() > 65536) throw java.io.IOException("auth-setup response head too large")
+            }
+            val headText = String(headBuf.toByteArray(), Charsets.UTF_8)
+            val status = headText.lineSequence().firstOrNull()
+                ?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: -1
+            var contentLength = 0
+            for (ln in headText.split("\r\n").drop(1)) {
+                val i = ln.indexOf(':')
+                if (i > 0 && ln.substring(0, i).trim().equals("Content-Length", ignoreCase = true)) {
+                    contentLength = ln.substring(i + 1).trim().toIntOrNull() ?: 0
+                }
+            }
+            var remaining = contentLength.coerceIn(0, 1_000_000)
+            val drain = ByteArray(4096)
+            while (remaining > 0) {
+                val r = input.read(drain, 0, minOf(drain.size, remaining))
+                if (r < 0) break
+                remaining -= r
+            }
+            return status
+        } finally {
+            try { socket.close() } catch (_: Exception) {}
+        }
     }
 
     private fun openSocket(host: String, port: Int): Socket {
         val socket = Socket()
         try {
-            socket.connect(InetSocketAddress(host, port), 8000)
+            socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             socket.soTimeout = 12000
         } catch (e: Exception) {
             try { socket.close() } catch (_: Exception) {}
-            throw PairingFailed("TCP connect", e.message ?: e.javaClass.simpleName)
+            throw PairingFailed(
+                "TCP connect", e.message ?: e.javaClass.simpleName,
+                connectFailed = true,
+            )
         }
         return socket
     }
@@ -414,6 +600,14 @@ object Ap2Pairing {
 
     private fun decodeTlv(body: ByteArray): List<Pair<Int, ByteArray>>? =
         runCatching { Tlv8.decode(body) }.getOrNull()
+
+    /**
+     * HTTP status from an RTSP status line ("RTSP/1.0 403 Forbidden"
+     * -> 403; garbage -> -1). Pure — unit-tested; the encrypted
+     * OPTIONS gate in [finishWithChannel] depends on it.
+     */
+    internal fun optionsStatus(statusLine: String): Int =
+        statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: -1
 
     private fun m1Body(): ByteArray = Tlv8.encode(
         listOf(

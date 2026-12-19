@@ -133,21 +133,44 @@ class NowPlayingWatcher(context: Context) {
      */
     private fun reclaimCheck(controllers: List<MediaController>) {
         var foreignPlaying = false
+        // 1.3.14 diagnostics (research §9.4): "package:STATE" per
+        // foreign session, so the log can settle "Plexamp out-ranks
+        // us" vs "the device swallowed it".
+        val detail = StringBuilder()
         for (c in controllers) {
             try {
-                if (c.packageName != app.packageName &&
-                    c.playbackState?.state == PlaybackState.STATE_PLAYING
-                ) {
-                    foreignPlaying = true
-                    break
+                if (c.packageName != app.packageName) {
+                    val state = c.playbackState?.state
+                    if (detail.isNotEmpty()) detail.append(", ")
+                    detail.append(c.packageName).append(":")
+                        .append(stateName(state))
+                    if (state == PlaybackState.STATE_PLAYING) {
+                        foreignPlaying = true
+                    }
                 }
             } catch (_: Exception) {
             }
         }
         try {
-            VolumeKeys.onForeignSessionsChanged(foreignPlaying)
+            VolumeKeys.onForeignSessionsChanged(
+                foreignPlaying,
+                detail.toString().ifEmpty { null },
+            )
         } catch (_: Exception) {
         }
+    }
+
+    /** Playback-state int -> short name for the competing-session log. */
+    private fun stateName(state: Int?): String = when (state) {
+        null -> "null"
+        PlaybackState.STATE_PLAYING -> "PLAYING"
+        PlaybackState.STATE_PAUSED -> "PAUSED"
+        PlaybackState.STATE_STOPPED -> "STOPPED"
+        PlaybackState.STATE_BUFFERING -> "BUFFERING"
+        PlaybackState.STATE_NONE -> "NONE"
+        PlaybackState.STATE_ERROR -> "ERROR"
+        PlaybackState.STATE_CONNECTING -> "CONNECTING"
+        else -> "state=$state"
     }
 
     /** Same check over the currently tracked controllers (state changes). */
