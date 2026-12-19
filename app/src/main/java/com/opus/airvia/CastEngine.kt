@@ -2,6 +2,7 @@ package com.opus.airvia
 
 import com.opus.airvia.ap2.Ap2AudioSession
 import com.opus.airvia.ap2.Ap2Pairing
+import com.opus.airvia.ap2.PtpWatchdogFallback
 import com.opus.airvia.dlna.Dlna
 import com.opus.airvia.raop.AlacEncoder
 import com.opus.airvia.raop.RaopConnection
@@ -44,6 +45,13 @@ object CastEngine {
         fun setVolumePct(pct: Int)
         fun setMetadata(info: NowPlayingInfo?)
         fun stop()
+
+        /**
+         * Live lip-sync trim (1.3.17, issue #8), ±500 ms. AirPlay
+         * sessions shift their sync mapping; DLNA/Chromecast have no
+         * sync mapping to shift and keep the no-op.
+         */
+        fun setDelayMs(ms: Int) {}
     }
 
     class SpeakerSession(val speaker: Speaker) {
@@ -103,6 +111,15 @@ object CastEngine {
     @Volatile
     var volumeLoader: ((Speaker) -> Int?)? = null
 
+    /**
+     * Set by the service: loads a speaker's lip-sync trim in ms
+     * (1.3.17, issue #8; ±500, 0 = off). Read at each AirPlay
+     * attempt so fallback/retry sessions carry it too; live slider
+     * changes go through [setDelay].
+     */
+    @Volatile
+    var delayLoader: ((Speaker) -> Int?)? = null
+
     /** Set by the service: persists per-speaker mute state (1.3.2). */
     @Volatile
     var muteSaver: ((Speaker, MuteState) -> Unit)? = null
@@ -145,6 +162,16 @@ object CastEngine {
     @Volatile
     var pinProvider: ((Speaker) -> String?)? = null
 
+    /**
+     * RAOP Digest password prompt (1.3.16, issue #13): same bridge as
+     * [pinProvider] but routed through the RAOP-purpose dialog
+     * (session-only copy — nothing is paired or remembered). Kept
+     * separate from [pinProvider] so the HAP pairing copy is never
+     * shown for a RAOP password. Used only by [runRaop].
+     */
+    @Volatile
+    var raopPinProvider: ((Speaker) -> String?)? = null
+
     /** Placeholder track info for metadata-less sessions (null = off). */
     @Volatile
     var placeholderProvider: (() -> PlaceholderTrack?)? = null
@@ -179,6 +206,24 @@ object CastEngine {
     /** Set by the service: auto-reconnect master switch (1.3.0). */
     @Volatile
     var reconnectEnabled: (() -> Boolean)? = null
+
+    /**
+     * Learned NTP-rejection → PTP forcing (1.3.13). Set by the service
+     * from Prefs; the engine stays Android-free. The set is snapshotted
+     * per AP2 attempt; the savers persist learn/unlearn events.
+     */
+    @Volatile
+    var ptpForcedHostsLoader: (() -> Set<String>)? = null
+
+    @Volatile
+    var ptpForcedHostSaver: ((String) -> Unit)? = null
+
+    @Volatile
+    var ptpForcedHostRemover: ((String) -> Unit)? = null
+
+    /** Set by the service: mid-session PTP watchdog switch (1.3.13, default ON). */
+    @Volatile
+    var ptpWatchdogEnabled: (() -> Boolean)? = null
 
     /** Placeholder now-playing info: title/artist + PNG artwork bytes. */
     class PlaceholderTrack(
@@ -410,7 +455,14 @@ object CastEngine {
             }
         } catch (_: Exception) {
         }
-        LogBus.log("[engine] connecting to '${sp.name}' (${sp.kind})")
+        // Host + deviceid on the connecting line (1.3.18, issue
+        // #11 A4): the stale-address failure took a log-dive to see
+        // because the dialed address was never printed.
+        LogBus.log(
+            "[engine] connecting to '${sp.name}' (${sp.kind}) " +
+                "at ${sp.host}:${sp.port}" +
+                (sp.deviceId?.let { " deviceid $it" } ?: ""),
+        )
         notifyChanged()
         thread(name = "airvia-cast-${sp.key}", isDaemon = true) {
             runSession(ss, source)
@@ -449,8 +501,13 @@ object CastEngine {
                 } catch (_: Exception) {
                 }
             }
+            // Conditional remove (1.3.17, issue #14): if a stop +
+            // re-tap already registered a NEW session under this
+            // key, this old thread must not evict it — the new
+            // session would become unstoppable and a third thread
+            // could pile onto the same receiver.
             val removed = synchronized(sessionsLock) {
-                sessions.remove(sp.key) === ss
+                sessions.remove(sp.key, ss)
             }
             if (removed) notifyChanged()
             try {
@@ -471,7 +528,9 @@ object CastEngine {
             ss.live?.stop()
         } catch (_: Exception) {
         }
-        synchronized(sessionsLock) { sessions.remove(sp.key) }
+        // Conditional (1.3.17, issue #14): only evict the session
+        // we actually stopped, never a newer one under the same key.
+        synchronized(sessionsLock) { sessions.remove(sp.key, ss) }
         statuses.remove(sp.key) // after stopRequested: no late failure chip
         notifyChanged()
     }
@@ -618,6 +677,28 @@ object CastEngine {
         }
     }
 
+    /**
+     * Push a lip-sync trim change into a live AirPlay session
+     * (1.3.17, issue #8). The value is persisted by the caller
+     * (Prefs, like volume); a session still connecting picks it up
+     * from [delayLoader] when its attempt starts, so this only has
+     * to reach an already-live session. No-op when not casting.
+     */
+    fun setDelay(sp: Speaker, ms: Int) {
+        val ss = sessionFor(sp) ?: return
+        try {
+            ss.live?.setDelayMs(LipSync.clamp(ms))
+        } catch (_: Exception) {
+        }
+    }
+
+    /** This speaker's persisted lip-sync trim, 0 when unset/unknown. */
+    private fun delayFor(sp: Speaker): Int = try {
+        LipSync.clamp(delayLoader?.invoke(sp) ?: 0)
+    } catch (_: Exception) {
+        0
+    }
+
     private fun pctToDb(pct: Int): Float =
         (-30.0 + (pct.coerceIn(0, 100) / 100.0) * 30.0).toFloat()
 
@@ -752,9 +833,12 @@ object CastEngine {
                 // Capped first attempt (RoutePolicy): only when a RAOP
                 // fallback exists — a silent AP2 port then costs the
                 // budget, not the full 12 s read timeout (issue #2).
+                // 1.3.13: discovery `features`/`model` gate the AP2
+                // auth-setup step (bit 26 / AirPort10,115).
                 return Ap2Pairing.connect(
                     sp.host, sp.port,
                     if (budgetMs > 0) budgetMs else 12000,
+                    sp.features, sp.model,
                 )
             } catch (e: Ap2Pairing.PinRequired) {
                 LogBus.log(
@@ -839,6 +923,8 @@ object CastEngine {
         pcm: Ap2AudioSession.PcmSource,
         rate: Int,
         capMs: Int,
+        /** 1.3.13: the PTP watchdog retry — this attempt is forced to NTP. */
+        forceNtp: Boolean = false,
     ): Ap2Outcome {
         val sp = ss.speaker
         val streamed = AtomicBoolean(false)
@@ -850,18 +936,18 @@ object CastEngine {
             if (ss.stopRequested) return Ap2Outcome(false, null)
             val audio = Ap2AudioSession(
                 sp.host, est.localIp, est.channel, est.k64, pcm, rate,
-            ) {
-                streamed.set(true)
-                ss.streamedOnce = true
-                ss.state = State.STREAMING
-                ss.protocol = "AirPlay 2"
-                reconnects.remove(sp.key)
-                val a = audioRef.get()
-                if (ss.volumePct != 100) a?.setVolumeDb(pctToDb(ss.volumePct))
-                val info = NowPlaying.current
-                if (info != null) {
-                    a?.setMetadata(info.title, info.artist, info.album, info.artworkJpeg)
-                } else {
+                onStreaming = {
+                    streamed.set(true)
+                    ss.streamedOnce = true
+                    ss.state = State.STREAMING
+                    ss.protocol = "AirPlay 2"
+                    reconnects.remove(sp.key)
+                    val a = audioRef.get()
+                    if (ss.volumePct != 100) a?.setVolumeDb(pctToDb(ss.volumePct))
+                    val info = NowPlaying.current
+                    if (info != null) {
+                        a?.setMetadata(info.title, info.artist, info.album, info.artworkJpeg)
+                    } else {
                     // No track info from the source app: optionally send
                     // the placeholder so the receiver still opens its
                     // player UI (issue #4 suspect). Real metadata, when
@@ -888,8 +974,29 @@ object CastEngine {
                     }
                 }
                 notifyChanged()
-            }
+                },
+                forceNtp = forceNtp,
+                learnedPtpHosts = try {
+                    ptpForcedHostsLoader?.invoke()
+                } catch (_: Exception) {
+                    null
+                } ?: emptySet(),
+                onLearnPtpHost = { h ->
+                    try { ptpForcedHostSaver?.invoke(h) } catch (_: Exception) {}
+                },
+                onUnlearnPtpHost = { h ->
+                    try { ptpForcedHostRemover?.invoke(h) } catch (_: Exception) {}
+                },
+                ptpWatchdogEnabled = try {
+                    ptpWatchdogEnabled?.invoke()
+                } catch (_: Exception) {
+                    null
+                } ?: true,
+            )
             audioRef.set(audio)
+            // Lip-sync trim (1.3.17, issue #8), read per attempt so
+            // watchdog/44.1 kHz retries carry the current value.
+            audio.delayMs = delayFor(sp)
             audio.onPlaceholderRefused = {
                 try {
                     placeholderRefusedSaver?.invoke(sp)
@@ -922,6 +1029,16 @@ object CastEngine {
             } else {
                 chain
             }
+        // AP1-only classification from advertised features (1.3.17,
+        // issue #14); null = unknown = today's route exactly.
+        val ap2Capable = RoutePolicy.ap2Capable(sp.features)
+        val routeEt = sp.raopEt ?: sp.et
+        val legacy = RoutePolicy.legacyMfiAvr(
+            sp.features, routeEt, sp.model,
+        )
+        val fairPlayFallback = RoutePolicy.fairPlayCloneFallback(
+            ap2Capable, routeEt, legacy,
+        )
         val decision = RoutePolicy.decide(
             hasCreds = try {
                 credentialsLoader?.invoke(sp) != null
@@ -939,10 +1056,25 @@ object CastEngine {
                 null
             },
             raopSplitPort = sp.raopPort != null,
+            ap2Capable = ap2Capable,
+            et = routeEt,
+            legacyMfiAvr = legacy,
         )
         LogBus.log(
             "[engine] route for '${sp.name}': first=${decision.first} " +
-                "fallback=${decision.fallback} cap=${decision.capFirstAp2Ms}ms",
+                "fallback=${decision.fallback} cap=${decision.capFirstAp2Ms}ms" +
+                when {
+                    ap2Capable == false && fairPlayFallback &&
+                        decision.fallback == AirProtocol.AP2 ->
+                        " (AP1-only features, FairPlay et — AP2 fallback kept: " +
+                            "features=${sp.features}, et=$routeEt, " +
+                            "pw=${sp.pw}, sf=${sp.sf}, flags=${sp.flags})"
+                    ap2Capable == false ->
+                        " (AP1-only receiver: features=${sp.features}, " +
+                            "et=$routeEt, pw=${sp.pw}, sf=${sp.sf}, " +
+                            "flags=${sp.flags})"
+                    else -> ""
+                },
         )
 
         if (decision.first == AirProtocol.RAOP) {
@@ -952,7 +1084,14 @@ object CastEngine {
                 return
             } catch (e: Exception) {
                 if (ss.stopRequested) return
-                if (decision.fallback != AirProtocol.AP2) throw e
+                if (decision.fallback != AirProtocol.AP2) {
+                    // AUTO AP1-only branch (1.3.18, issue #14 round
+                    // 2): no AP2 fallback to burn — surface the
+                    // receiver-class reason, not a generic timeout.
+                    throw IllegalStateException(
+                        RoutePolicy.ap1OnlyFailureMessage(e.message), e,
+                    )
+                }
                 LogBus.log(
                     "[engine] AirPlay 1 first for '${sp.name}' failed " +
                         "(${e.message}) — falling through to AirPlay 2",
@@ -962,7 +1101,23 @@ object CastEngine {
         }
 
         var outcome = attemptAp2(ss, chain, source.sampleRate, decision.capFirstAp2Ms)
-        if (!outcome.streamed && !ss.stopRequested && source.sampleRate == 48000) {
+        if (!outcome.streamed && !ss.stopRequested && outcome.failure is PtpWatchdogFallback) {
+            // Mid-session PTP watchdog (1.3.13, AirMusic l6.G()): the
+            // PTP peer stopped answering timing mid-stream. One retry
+            // forced-NTP; if that also fails the RAOP fallback below
+            // runs as usual — the ladder is PTP → NTP → RAOP.
+            LogBus.log(
+                "[engine] PTP watchdog tripped for '${sp.name}' " +
+                    "(${outcome.failure?.message}) — retrying AirPlay 2 forced-NTP",
+            )
+            ss.live = null
+            outcome = attemptAp2(ss, chain, source.sampleRate, 0, forceNtp = true)
+        }
+        val ap2ConnectFailed =
+            (outcome.failure as? Ap2Pairing.PairingFailed)?.connectFailed == true
+        if (!outcome.streamed && !ss.stopRequested && source.sampleRate == 48000 &&
+            !ap2ConnectFailed
+        ) {
             // A receiver that refuses sr=48000 gets one retry at the
             // proven 44.1 kHz through a resampling consumer (hi-res
             // mode only — the default path never reaches this).
@@ -984,6 +1139,21 @@ object CastEngine {
         if (decision.fallback != AirProtocol.RAOP) {
             throw outcome.failure
                 ?: IllegalStateException("AirPlay 2 failed")
+        }
+        // Dead-endpoint fast fail (1.3.18, issue #11 A4): AP2 died
+        // at TCP connect and RAOP would dial the same host:port —
+        // the same dead endpoint cannot succeed seconds later
+        // (balupton's stale .29 burned both stacks per tap). Skip
+        // the fallback with a clear error. Split-service ports and
+        // post-connect failures keep the proven ladder.
+        if (RoutePolicy.shouldSkipRaopFallback(
+                ap2ConnectFailed, sp.port, sp.raopPort,
+            )
+        ) {
+            throw IllegalStateException(
+                RoutePolicy.unreachableMessage(sp.name, sp.host, sp.port),
+                outcome.failure,
+            )
         }
         // AP2 never got audio flowing — fall back to classic RAOP.
         LogBus.log(
@@ -1009,6 +1179,10 @@ object CastEngine {
         override fun stop() {
             session.requestStop()
         }
+
+        override fun setDelayMs(ms: Int) {
+            session.delayMs = ms
+        }
     }
 
     private fun runRaop(ss: SpeakerSession, pcm: Ap2AudioSession.PcmSource) {
@@ -1024,16 +1198,76 @@ object CastEngine {
             )
         }
         val etModes = (sp.raopEt ?: sp.et)?.split(',')?.map { it.trim() }?.toSet() ?: emptySet()
+        // MFi gate (1.3.11, issue #11; re-gated 1.3.17, issue #14):
+        // upfront /auth-setup only for AirPort et=4; other et=4
+        // receivers (Denon, Sonos RAOP) get it only after an
+        // ANNOUNCE 403. Single source of truth for the rule is
+        // RaopConnection.authSetupMode.
+        val authMode = RaopConnection.authSetupMode(sp.raopEt ?: sp.et, sp.model)
+        // Legacy MFi AVR gate (1.3.18, issue #14 round 2): exact
+        // AirTunes/141.9 signature only. The gated session is
+        // clear-only by construction (et has 4, not 1).
+        val legacy = RoutePolicy.legacyMfiAvr(
+            sp.features, sp.raopEt ?: sp.et, sp.model,
+        )
+        if (legacy) {
+            LogBus.log(
+                "[engine] '${sp.name}' matches the legacy MFi AVR " +
+                    "signature (features=${sp.features}, et=${sp.raopEt ?: sp.et}) " +
+                    "— gated legacy session",
+            )
+        }
+        // (encrypt, legacySession) attempts; a legacy auth-setup
+        // failure appends one plain clear attempt (fresh socket).
         val attempts = when {
-            "1" in etModes && "0" in etModes -> listOf(true, false)
-            "1" in etModes -> listOf(true)
-            "0" in etModes -> listOf(false)
-            else -> listOf(true, false)
+            legacy -> mutableListOf(false to true)
+            "1" in etModes && "0" in etModes ->
+                mutableListOf(true to false, false to false)
+            "1" in etModes -> mutableListOf(true to false)
+            "0" in etModes -> mutableListOf(false to false)
+            else -> mutableListOf(true to false, false to false)
         }
         var lastFailure: Exception? = null
-        for (encrypt in attempts) {
+        // 1.3.16 (issue #13): one RAOP password per runRaop call,
+        // shared across the RSA/clear attempts — the user is prompted
+        // at most once even if both et modes 401. In-memory only for
+        // this call; never persisted, never logged.
+        var raopPassword: String? = null
+        var raopPasswordAsked = false
+        val raopPasswordProvider: () -> String? = {
+            if (raopPasswordAsked) {
+                raopPassword
+            } else {
+                raopPasswordAsked = true
+                raopPassword = try {
+                    raopPinProvider?.invoke(sp)
+                } catch (_: Exception) {
+                    null
+                }
+                raopPassword
+            }
+        }
+        var plainRetryUsed = false
+        var attemptIndex = 0
+        while (attemptIndex < attempts.size) {
+            val (encrypt, legacySession) = attempts[attemptIndex]
+            attemptIndex++
             if (ss.stopRequested) return
-            val conn = RaopConnection(sp.host, targetPort, NetUtil.localIp(), encrypt)
+            val conn = RaopConnection(
+                sp.host, targetPort, NetUtil.localIp(), encrypt,
+                // The gated legacy session runs its own
+                // auth-setup-first; the upfront/on-403 gates stay
+                // off inside it (1.3.18).
+                requiresMfiAuth = !legacySession &&
+                    authMode == RaopConnection.AuthSetupMode.UPFRONT,
+                authSetupOn403 = !legacySession &&
+                    authMode == RaopConnection.AuthSetupMode.ON_403,
+                passwordProvider = raopPasswordProvider,
+                legacyMfiSession = legacySession,
+            )
+            // Lip-sync trim (1.3.17, issue #8), read per attempt so
+            // RSA/clear retries carry the current value.
+            conn.delayMs = delayFor(sp)
             try {
                 conn.connect()
                 if (ss.stopRequested) {
@@ -1071,6 +1305,20 @@ object CastEngine {
                 } catch (_: Exception) {
                 }
                 ss.live = null
+                // Legacy auth-setup hang/error (1.3.18): one plain
+                // clear session on a fresh socket — today's exact
+                // behaviour — before giving up.
+                if (legacySession &&
+                    e is RaopConnection.LegacyAuthSetupFailed &&
+                    !plainRetryUsed && !ss.stopRequested
+                ) {
+                    plainRetryUsed = true
+                    attempts.add(false to false)
+                    LogBus.log(
+                        "[engine] legacy auth-setup failed for " +
+                            "'${sp.name}' — retrying once with a plain session",
+                    )
+                }
             }
         }
         throw lastFailure ?: IllegalStateException("RAOP failed")
@@ -1094,6 +1342,10 @@ object CastEngine {
             } catch (_: Exception) {
             }
             stopLatch.countDown()
+        }
+
+        override fun setDelayMs(ms: Int) {
+            conn.delayMs = ms
         }
 
         fun awaitStop() {

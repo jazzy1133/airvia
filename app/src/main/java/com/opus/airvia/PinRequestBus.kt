@@ -13,8 +13,19 @@ import java.util.concurrent.atomic.AtomicReference
  * through here and is never logged or persisted.
  */
 object PinRequestBus {
+    /**
+     * Which flow is asking for a code (1.3.16, issue #13). The HAP
+     * prompt promises the pairing is remembered; the RAOP Digest
+     * prompt must not — the code is session-only and never saved.
+     */
+    enum class PinPurpose { HAP, RAOP }
+
     @Volatile
     var pendingSpeaker: String? = null
+        private set
+
+    @Volatile
+    var pendingPurpose: PinPurpose? = null
         private set
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
@@ -43,9 +54,14 @@ object PinRequestBus {
      * Ask the UI for the code shown on [speakerName]'s screen. Blocks the
      * calling (engine) thread until the user submits/cancels or
      * [timeoutMs] elapses. Returns the entered code, or null on
-     * cancel/timeout/no-UI.
+     * cancel/timeout/no-UI. [purpose] selects the dialog copy: HAP
+     * (pairing, remembered) or RAOP (session-only, never saved).
      */
-    fun requestPin(speakerName: String, timeoutMs: Long = 180_000): String? {
+    fun requestPin(
+        speakerName: String,
+        purpose: PinPurpose = PinPurpose.HAP,
+        timeoutMs: Long = 180_000,
+    ): String? {
         val myLatch: CountDownLatch
         synchronized(lock) {
             if (pendingSpeaker != null) return null // one prompt at a time
@@ -53,6 +69,7 @@ object PinRequestBus {
             myLatch = CountDownLatch(1)
             latch = myLatch
             pendingSpeaker = speakerName
+            pendingPurpose = purpose
         }
         fire()
         val done = try {
@@ -64,6 +81,7 @@ object PinRequestBus {
             if (latch === myLatch) {
                 latch = null
                 pendingSpeaker = null
+                pendingPurpose = null
             }
         }
         fire()

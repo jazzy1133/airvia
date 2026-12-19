@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Card
@@ -59,6 +60,12 @@ fun TuneScreen(
     eqGains: DoubleArray,
     eqPreamp: Double,
     onEqChange: (DoubleArray, Double) -> Unit,
+    // Per-speaker lip-sync trim (1.3.17, issue #8): bipolar
+    // ±500 ms sync-mapping offset, persisted per speaker like
+    // volume. Values keyed by Speaker.key; absent = 0 (off).
+    lipSyncSpeakers: List<Speaker> = emptyList(),
+    lipSyncValues: Map<String, Int> = emptyMap(),
+    onLipSyncChange: (Speaker, Int) -> Unit = { _, _ -> },
 ) {
     val active = Eq.PRESETS.firstOrNull { preset ->
         abs(preset.preampDb - eqPreamp) < 0.01 &&
@@ -153,10 +160,90 @@ fun TuneScreen(
                 }
             }
         }
+        // --- Lip-sync trim (1.3.17, issue #8) -------------------------
+        item {
+            Text(
+                "Lip-sync",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "Line a speaker up with video or with another " +
+                            "speaker. Negative pulls its audio earlier, " +
+                            "positive delays it. AirPlay buffers about " +
+                            "1.5 s, so this trims the gap — it can't " +
+                            "remove it entirely. 0 is off. Applies live " +
+                            "while casting and is remembered per speaker.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (lipSyncSpeakers.isEmpty()) {
+                        Text(
+                            "No AirPlay speakers found yet — they appear " +
+                                "here once discovered.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    } else {
+                        for (sp in lipSyncSpeakers) {
+                            LipSyncRow(
+                                name = sp.name,
+                                ms = lipSyncValues[sp.key] ?: 0,
+                                onChange = { ms -> onLipSyncChange(sp, ms) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(8.dp)) }
     }
 }
 
-/** Label and value on one line, slider below: survives large font scales. */
+@Composable
+private fun LipSyncRow(name: String, ms: Int, onChange: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            name,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            modifier = Modifier.width(110.dp),
+        )
+        Slider(
+            value = ms.toFloat(),
+            onValueChange = { onChange(it.toInt()) },
+            valueRange = LipSync.MIN_MS.toFloat()..LipSync.MAX_MS.toFloat(),
+            // 10 ms steps across ±500 ms, like CenturyPlay's slider.
+            steps = (LipSync.MAX_MS - LipSync.MIN_MS) / LipSync.STEP_MS - 1,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            when {
+                ms > 0 -> "+$ms ms"
+                ms < 0 -> "$ms ms"
+                else -> "0 ms"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            modifier = Modifier.width(64.dp),
+        )
+    }
+}
+
 @Composable
 private fun EqBandRow(label: String, db: Double, onChange: (Double) -> Unit) {
     val valueText = dbLabel(db)

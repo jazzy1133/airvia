@@ -132,6 +132,29 @@ object Ap2AudioPackets {
     }
 
     /**
+     * 28-byte PTP sync packet (payload type 0xD7) to the control port,
+     * replacing the 0xD4 sync in PTP sessions (1.3.12, issue #12;
+     * OwnTone sync_packet_ptp_make / centuryplay ptpSyncPacket):
+     * [4] is the RTP frame playing at PTP time [8] (ns on [PtpClock]),
+     * [16] the newest RTP frame, [20] the clock ID of the grandmaster
+     * ruling the domain (ours, or a followed foreign master — see
+     * [PtpMaster.timeAnnouncement]).
+     * @param rtpTs RTP timestamp of the newest frame (startTs + framesSent)
+     * @param latency playout latency in frames (same value as the 0xD4 path)
+     */
+    fun ptpSyncPacket(first: Boolean, rtpTs: Long, latency: Long, ptpTimeNs: Long, clockId: Long): ByteArray {
+        val p = ByteArray(28)
+        p[0] = (if (first) 0x90 else 0x80).toByte()
+        p[1] = 0xD7.toByte()
+        putBe16(p, 2, 0x0006)
+        putBe32(p, 4, rtpTs - latency)
+        putBe64(p, 8, ptpTimeNs.toULong())
+        putBe32(p, 16, rtpTs)
+        putBe64(p, 20, clockId.toULong())
+        return p
+    }
+
+    /**
      * 32-byte timing response to a 32-byte timing request: echo proto byte,
      * 0xD3, 0x0007, padding, reftime = request sendtime, recv/send = now.
      */

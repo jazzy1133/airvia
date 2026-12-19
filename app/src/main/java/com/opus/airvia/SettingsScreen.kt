@@ -70,6 +70,26 @@ fun SettingsScreen(
     onAutoReconnect: (Boolean) -> Unit = {},
     updateStatus: String = "",
     onCheckUpdates: () -> Unit = {},
+    // Developer-only fix kill switches (Chromecast 1.3.9, PTP 1.3.13,
+    // volume re-rank 1.3.15, address follow 1.3.18); all ON by default.
+    castFixEndZombie: Boolean = true,
+    onCastFixEndZombie: (Boolean) -> Unit = {},
+    castFixWaitForClient: Boolean = true,
+    onCastFixWaitForClient: (Boolean) -> Unit = {},
+    castFixAsyncInit: Boolean = true,
+    onCastFixAsyncInit: (Boolean) -> Unit = {},
+    castFixDedupeByDeviceId: Boolean = true,
+    onCastFixDedupeByDeviceId: (Boolean) -> Unit = {},
+    castFixStandingDiscovery: Boolean = true,
+    onCastFixStandingDiscovery: (Boolean) -> Unit = {},
+    castFixMainHopTimeout: Boolean = true,
+    onCastFixMainHopTimeout: (Boolean) -> Unit = {},
+    ptpWatchdog: Boolean = true,
+    onPtpWatchdog: (Boolean) -> Unit = {},
+    volumeReRank: Boolean = true,
+    onVolumeReRank: (Boolean) -> Unit = {},
+    followAddressChanges: Boolean = true,
+    onFollowAddressChanges: (Boolean) -> Unit = {},
 ) {
     // Centre and cap the width so tablets / foldables don't stretch rows.
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -255,6 +275,60 @@ fun SettingsScreen(
                             trailingContent = {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                             },
+                        )
+                        SwitchRow(
+                            checked = castFixEndZombie,
+                            onCheckedChange = onCastFixEndZombie,
+                            title = "End stuck sessions",
+                            description = "If a Chromecast connect hangs, end the half-started session so the next tap starts clean instead of failing instantly.",
+                        )
+                        SwitchRow(
+                            checked = castFixWaitForClient,
+                            onCheckedChange = onCastFixWaitForClient,
+                            title = "Wait for the media client",
+                            description = "After a session starts, wait up to 5 s for its media client before giving up.",
+                        )
+                        SwitchRow(
+                            checked = castFixAsyncInit,
+                            onCheckedChange = onCastFixAsyncInit,
+                            title = "Async Cast setup",
+                            description = "Initialise the Cast framework the way Google documents it, once at startup, instead of lazily on first tap.",
+                        )
+                        SwitchRow(
+                            checked = castFixDedupeByDeviceId,
+                            onCheckedChange = onCastFixDedupeByDeviceId,
+                            title = "One entry per device",
+                            description = "List each Chromecast once, keyed by its stable device id, instead of once per route.",
+                        )
+                        SwitchRow(
+                            checked = castFixStandingDiscovery,
+                            onCheckedChange = onCastFixStandingDiscovery,
+                            title = "Keep discovering while casting",
+                            description = "Keep Cast discovery running while the cast service lives, so routes don't vanish between taps.",
+                        )
+                        SwitchRow(
+                            checked = castFixMainHopTimeout,
+                            onCheckedChange = onCastFixMainHopTimeout,
+                            title = "Strict main-thread hops",
+                            description = "Fail a connect fast with the hop's name when the main thread doesn't answer in 10 s, instead of hanging 20 s.",
+                        )
+                        SwitchRow(
+                            checked = ptpWatchdog,
+                            onCheckedChange = onPtpWatchdog,
+                            title = "PTP watchdog fallback",
+                            description = "If a Sonos stops answering PTP timing for 5 s, fall back to NTP, then AirPlay 1, instead of streaming silence.",
+                        )
+                        SwitchRow(
+                            checked = volumeReRank,
+                            onCheckedChange = onVolumeReRank,
+                            title = "Volume re-rank",
+                            description = "While another app is playing, briefly re-bump Airvia's volume session to the top every 20 s so the hardware volume keys keep reaching the speaker instead of the phone.",
+                        )
+                        SwitchRow(
+                            checked = followAddressChanges,
+                            onCheckedChange = onFollowAddressChanges,
+                            title = "Follow speaker address changes",
+                            description = "If a speaker's network address changes (router reassigns it), reconnect and the speaker list follow it to the new address instead of dialing the old one.",
                         )
                     }
                 }

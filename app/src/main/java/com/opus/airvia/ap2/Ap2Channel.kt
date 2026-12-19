@@ -27,6 +27,16 @@ class Ap2Channel(
     companion object {
         /** Max plaintext bytes per AEAD frame (HAP spec §5.2.2). */
         const val MAX_FRAME = 1024
+        /**
+         * Max plaintext bytes per INBOUND frame (1.3.16, issue #13):
+         * AirReceiver answers GET /info with the whole response in a
+         * single 1044-byte frame, 20 bytes over the spec send cap.
+         * The cap binds the sender; a non-chunking receiver may send
+         * one larger frame, so the read side tolerates up to 4096
+         * while [MAX_FRAME] (the send chunking) stays at 1024 and
+         * outbound bytes stay identical to 1.3.15.
+         */
+        const val MAX_FRAME_READ = 4096
     }
 
     private val wKey = writeKey.copyOf()
@@ -62,7 +72,7 @@ class Ap2Channel(
     fun readFrame(): ByteArray {
         val lb = byteArrayOf(readByte().toByte(), readByte().toByte())
         val n = (lb[0].toInt() and 0xFF) or ((lb[1].toInt() and 0xFF) shl 8)
-        require(n <= MAX_FRAME) { "AP2 frame too large: $n" }
+        require(n <= MAX_FRAME_READ) { "AP2 frame too large: $n" }
         val buf = ByteArray(n + 16)
         readFully(buf)
         val seq = rSeq++

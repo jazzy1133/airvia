@@ -123,6 +123,7 @@ class CastService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogAndroid.init(this)
         // Heal a phone volume a previous (killed) run left zeroed.
         PhoneSilencer.healIfStale(this)
         val nm = getSystemService(NotificationManager::class.java)
@@ -179,10 +180,14 @@ class CastService : Service() {
         shuttingDown = false
         if (projection == null) {
             // First speaker of this run: bring the whole pipeline up.
+            // 1.3.14: the service is a playback service as well as a
+            // projection service (research Option 1) — the runtime
+            // type matches the manifest declaration.
             startForeground(
                 NOTIF_ID,
                 buildNotification("Connecting…"),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
             )
             try {
                 setupPipeline(intent)
@@ -257,6 +262,8 @@ class CastService : Service() {
 
         CastEngine.volumeSaver = { sp, pct -> Prefs.saveVolume(this, sp, pct) }
         CastEngine.volumeLoader = { sp -> Prefs.volumeFor(this, sp) }
+        // 1.3.17: per-speaker lip-sync trim (issue #8).
+        CastEngine.delayLoader = { sp -> Prefs.lipSyncMs(this, sp) }
         // 1.3.2: per-speaker mute persistence.
         CastEngine.muteSaver = { sp, state -> Prefs.saveMuteState(this, sp, state) }
         CastEngine.muteLoader = { sp -> Prefs.muteStateFor(this, sp) }
@@ -268,6 +275,9 @@ class CastService : Service() {
         CastEngine.credentialsLoader = { sp -> Prefs.credentialsFor(this, sp) }
         CastEngine.credentialsSaver = { sp, creds -> Prefs.saveCredentials(this, sp, creds) }
         CastEngine.pinProvider = { sp -> PinRequestBus.requestPin(sp.name) }
+        CastEngine.raopPinProvider = { sp ->
+            PinRequestBus.requestPin(sp.name, PinRequestBus.PinPurpose.RAOP)
+        }
         // 1.3.0: profiles, routing memory, auto-reconnect.
         CastEngine.profileLoader = { sp -> Prefs.profileFor(this, sp) }
         CastEngine.protocolPrefLoader = { sp -> Prefs.protocolPref(this, sp) }
@@ -276,6 +286,19 @@ class CastService : Service() {
             Prefs.saveLearnedProtocol(this, sp, proto)
         }
         CastEngine.reconnectEnabled = { Prefs.autoReconnect(this) }
+        // 1.3.13: learned NTP-rejection → PTP forcing, PTP watchdog
+        // switch, and the stable sender identity for the deterministic
+        // PTP clock ID (OwnTone clock_id_seed rule).
+        CastEngine.ptpForcedHostsLoader = { Prefs.ptpForcedHosts(this) }
+        CastEngine.ptpForcedHostSaver = { host -> Prefs.savePtpForcedHost(this, host) }
+        CastEngine.ptpForcedHostRemover = { host -> Prefs.removePtpForcedHost(this, host) }
+        CastEngine.ptpWatchdogEnabled = { Prefs.ptpWatchdog(this) }
+        try {
+            com.opus.airvia.ap2.PtpMaster.setSenderIdentity(
+                Prefs.controllerIdentity(this).identifier,
+            )
+        } catch (_: Exception) {
+        }
         registerNetworkCallback()
         CastEngine.placeholderProvider = {
             if (Prefs.placeholderMetadata(this)) {
@@ -293,6 +316,7 @@ class CastService : Service() {
             Prefs.savePlaceholderRefused(this, sp)
         }
         registerChromecastStarter()
+        registerStandingDiscovery()
         CastEngine.addListener(engineListener)
         CastEngine.attachSource(hub)
 
@@ -320,6 +344,36 @@ class CastService : Service() {
             // Cast SDK not in this build — Chromecast speakers stay hidden.
         } catch (e: Exception) {
             LogBus.log("[service] Chromecast unavailable: ${e.message}")
+        }
+    }
+
+    /**
+     * Chromecast standing discovery (1.3.9, Fix 6): keep one Cast
+     * discovery callback registered for the service lifetime so
+     * MediaRouter does not prune the routes while MainActivity is
+     * paused. Same reflection pattern as [registerChromecastStarter];
+     * best-effort — discovery already works via polls without it.
+     */
+    private fun registerStandingDiscovery() {
+        try {
+            val cls = Class.forName("com.opus.airvia.cast.CastIntegration")
+            val method = cls.getMethod("startStandingDiscovery", Context::class.java)
+            method.invoke(null, this)
+        } catch (_: ClassNotFoundException) {
+            // Cast SDK not in this build.
+        } catch (e: Exception) {
+            LogBus.log("[service] standing Cast discovery unavailable: ${e.message}")
+        }
+    }
+
+    private fun unregisterStandingDiscovery() {
+        try {
+            val cls = Class.forName("com.opus.airvia.cast.CastIntegration")
+            val method = cls.getMethod("stopStandingDiscovery")
+            method.invoke(null)
+        } catch (_: ClassNotFoundException) {
+            // Cast SDK not in this build.
+        } catch (_: Exception) {
         }
     }
 
@@ -374,8 +428,27 @@ class CastService : Service() {
         // gives apps no long-press callback on their own notification,
         // so the expanded view + the Speakers action (picker sheet)
         // are the faithful mechanisms — see research report §3.
+        // 1.3.14 (research Option 1): publish the remote-volume
+        // session on the notification so the system treats it as the
+        // currently-playing remote session and routes the hardware
+        // volume keys to it. MediaStyle and DecoratedCustomViewStyle
+        // share one style slot, so when the token is present the
+        // per-speaker custom big view is shown undecorated — the rows
+        // and the Stop/Speakers/"Take volume" actions are unchanged.
+        // Before the session exists (the first "Connecting…" build)
+        // the previous decorated form is kept.
         val big = buildSpeakersView()
-        if (big != null) {
+        val sessionToken = VolumeKeys.sessionToken()
+        if (sessionToken != null) {
+            builder.setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2),
+            )
+            if (big != null) {
+                builder.setCustomBigContentView(big)
+            }
+        } else if (big != null) {
             builder.setCustomBigContentView(big)
             builder.setStyle(Notification.DecoratedCustomViewStyle())
         }
@@ -525,6 +598,10 @@ class CastService : Service() {
 
     private fun teardownCast() {
         try {
+            unregisterStandingDiscovery()
+        } catch (_: Exception) {
+        }
+        try {
             CastEngine.removeListener(engineListener)
         } catch (_: Exception) {
         }
@@ -536,16 +613,23 @@ class CastService : Service() {
         CastEngine.credentialsLoader = null
         CastEngine.credentialsSaver = null
         CastEngine.pinProvider = null
+        CastEngine.raopPinProvider = null
         CastEngine.placeholderProvider = null
         CastEngine.placeholderRefusedLoader = null
         CastEngine.placeholderRefusedSaver = null
         CastEngine.muteSaver = null
         CastEngine.muteLoader = null
+        // delayLoader stays wired like volumeLoader: a later
+        // automation/reconnect cast must keep the speaker's trim.
         CastEngine.profileLoader = null
         CastEngine.protocolPrefLoader = null
         CastEngine.learnedLoader = null
         CastEngine.learnedSaver = null
         CastEngine.reconnectEnabled = null
+        CastEngine.ptpForcedHostsLoader = null
+        CastEngine.ptpForcedHostSaver = null
+        CastEngine.ptpForcedHostRemover = null
+        CastEngine.ptpWatchdogEnabled = null
         unregisterNetworkCallback()
         try {
             watcher?.stop()
