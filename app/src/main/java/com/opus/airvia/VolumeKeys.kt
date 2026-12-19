@@ -35,6 +35,18 @@ object VolumeKeys {
     @Volatile
     private var provider: VolumeProvider? = null
 
+    /** Set by [VolumeKeyService]: told whenever a volume key (or the
+     *  system slider) reached our VolumeProvider, i.e. the primary
+     *  path worked. Main thread. */
+    @Volatile
+    var providerListener: (() -> Unit)? = null
+
+    /** Bumped on every cast start, so the key service can tell one
+     *  cast from the next. */
+    @Volatile
+    var castEpoch: Int = 0
+        private set
+
     /** Set by CastService: media-button stop/pause lands here. */
     @Volatile
     var stopHandler: (() -> Unit)? = null
@@ -79,6 +91,8 @@ object VolumeKeys {
             CastEngine.volumePct,
         ) {
             override fun onSetVolumeTo(volume: Int) {
+                // Not a key: a slider (or another caller) must not count
+                // as proof that the hardware keys reach this session.
                 CastEngine.setAllVolumes(volume)
                 val current = volume.coerceIn(0, 100)
                 setCurrentVolume(current)
@@ -90,6 +104,7 @@ object VolumeKeys {
 
             override fun onAdjustVolume(direction: Int) {
                 if (direction != 0) {
+                    providerListener?.invoke()
                     CastEngine.stepAllVolumes(direction * 5)
                     val current = CastEngine.volumePct
                     setCurrentVolume(current)
@@ -310,7 +325,8 @@ object VolumeKeys {
     }
 
     @Volatile
-    private var casting: Boolean = false
+    var casting: Boolean = false
+        private set
 
     /** True while setPlaybackToRemote is currently in effect (1.3.14
      *  diagnostic state for [logSessionState]). */
@@ -353,6 +369,7 @@ object VolumeKeys {
         val was = casting
         casting = active
         if (active && !was) {
+            castEpoch++
             heartbeatCount = 0
             lastReRankMs = null
             main.removeCallbacks(heartbeat)

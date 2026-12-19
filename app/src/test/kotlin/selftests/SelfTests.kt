@@ -15,5 +15,6 @@ class SelfTests {
     @Test fun raopKodi() = selftests.raopkodi.main()
     @Test fun resampler() = selftests.resampler.main()
     @Test fun speakerWire() = selftests.speakerwire.main()
+    @Test fun keyFallback() = selftests.keyfallback.main()
     @Test fun ap2() = selftests.ap2.main()
 }

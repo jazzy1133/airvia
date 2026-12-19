@@ -134,6 +134,11 @@ class MainActivity : ComponentActivity() {
     private var eqPreamp by mutableStateOf(0.0)
     private var nowPlaying by mutableStateOf<NowPlayingInfo?>(null)
     private var metaAccessGranted by mutableStateOf(false)
+    private var keyServiceEnabled by mutableStateOf(false)
+    private var keyServiceStuck by mutableStateOf(false)
+    private var batteryExempt by mutableStateOf(true)
+    private var keyLeakAt by mutableStateOf(0L)
+    private var keyRoutedAt by mutableStateOf(0L)
     private var installedApps by mutableStateOf<List<AppEntry>>(emptyList())
     private var selectedApps by mutableStateOf<Set<String>>(emptySet())
     private var placeholderMeta by mutableStateOf(true)
@@ -374,6 +379,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val keyRecheck = object : Runnable {
+        private var tries = 0
+        override fun run() {
+            if (VolumeKeyService.connected) {
+                tries = 0
+                keyServiceEnabled = true
+                keyServiceStuck = false
+            } else if (++tries < 4) {
+                window.decorView.postDelayed(this, 1500)
+            } else {
+                tries = 0
+            }
+        }
+    }
+
+    private fun refreshKeyState() {
+        val listed = VolumeKeyService.isEnabled(this)
+        keyServiceEnabled = listed && VolumeKeyService.connected
+        keyServiceStuck = listed && !VolumeKeyService.connected
+        batteryExempt = VolumeKeyService.isBatteryExempt(this)
+        // The system may still be binding right after launch: re-check once.
+        window.decorView.removeCallbacks(keyRecheck)
+        if (keyServiceStuck) window.decorView.postDelayed(keyRecheck, 1500)
+        keyLeakAt = Prefs.keyLeakAt(this)
+        keyRoutedAt = Prefs.keyRoutedAt(this)
+    }
+
     @Composable
     private fun UpdateDialog() {
         val offer = updateOffer ?: return
@@ -415,6 +447,7 @@ class MainActivity : ComponentActivity() {
         scanning = true
         lastSpeaker = Prefs.lastSpeaker(this)
         metaAccessGranted = NowPlaying.accessGranted(this)
+        refreshKeyState()
         discovery?.start()
         mainHandler.removeCallbacks(zeroResultsRecheck)
         mainHandler.postDelayed(zeroResultsRecheck, 6000)
@@ -588,6 +621,7 @@ class MainActivity : ComponentActivity() {
                         onClick = {
                             tab = 1
                             metaAccessGranted = NowPlaying.accessGranted(this@MainActivity)
+                            refreshKeyState()
                         },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                         label = { Text("Tune") },
@@ -677,6 +711,25 @@ class MainActivity : ComponentActivity() {
                         },
                         nowPlaying = nowPlaying,
                         metaAccessGranted = metaAccessGranted,
+                        keyServiceEnabled = keyServiceEnabled,
+                        keyServiceStuck = keyServiceStuck,
+                        batteryExempt = batteryExempt,
+                        onBatteryExempt = {
+                            VolumeKeyService.requestBatteryExemption(this@MainActivity)
+                        },
+                        onBatteryRevoke = {
+                            VolumeKeyService.openBatterySettings(this@MainActivity)
+                        },
+                        keyLeakAt = keyLeakAt,
+                        keyRoutedAt = keyRoutedAt,
+                        onOpenKeyService = {
+                            VolumeKeyService.openAccessibilitySettings(this@MainActivity)
+                        },
+                        onResetKeyCheck = {
+                            Prefs.clearKeyCheck(this@MainActivity)
+                            refreshKeyState()
+                            LogBus.log("[ui] volume-button detection reset")
+                        },
                         placeholderEnabled = placeholderMeta,
                         onTogglePlaceholder = { enabled ->
                             placeholderMeta = enabled

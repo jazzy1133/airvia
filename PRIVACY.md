@@ -35,7 +35,15 @@ Airvia asks only for what streaming needs: network access and local
 network discovery, audio capture, running the cast as a foreground
 service, and notifications. Notification access is optional — it is only
 used to recover the volume buttons if another app takes them over while
-you are casting.
+you are casting. An optional accessibility service ("Airvia volume
+buttons") can be turned on to make the volume buttons control the speaker
+in every app. To filter key events, Android delivers every key press
+on the device to that service; it ignores every key except the volume
+buttons, acts on those only while a cast is running, stores nothing about
+any key, reads no screen content, and sends nothing anywhere. An optional
+battery-optimization exemption (the "ignore battery optimizations"
+permission) can be granted so Android does not stop the cast in the
+background; it gives the app no extra data access.
 
 ## Third-party software
 
