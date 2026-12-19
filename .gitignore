@@ -4,3 +4,5 @@ local.properties
 *.apk
 *.idsig
 docs/superpowers/
+libs/
+build-manual/
