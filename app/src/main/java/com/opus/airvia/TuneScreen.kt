@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 /** User-visible strings of the Tune screen (see SettingsText for why not R). */
@@ -247,34 +248,38 @@ private fun LipSyncRow(name: String, ms: Int, onChange: (Int) -> Unit) {
 @Composable
 private fun EqBandRow(label: String, db: Double, onChange: (Double) -> Unit) {
     val valueText = dbLabel(db)
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-        ) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                valueText,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+    // Label, slider and value share one line; fixed label/value widths keep
+    // every slider the same length and aligned.
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            modifier = Modifier.width(64.dp).clearAndSetSemantics {},
+        )
         // Continuous track that snaps to whole dB: no 25 tick marks per row.
         Slider(
             value = db.toFloat(),
             onValueChange = { onChange(it.roundToInt().toDouble()) },
             valueRange = -12f..12f,
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .semantics {
                     contentDescription = label
                     stateDescription = valueText
                 },
+        )
+        Text(
+            valueText,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(56.dp).clearAndSetSemantics {},
         )
     }
 }

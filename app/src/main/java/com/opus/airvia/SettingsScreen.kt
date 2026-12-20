@@ -276,6 +276,15 @@ fun SettingsScreen(
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                             },
                         )
+                    }
+                }
+            }
+
+            // --- Fix switches (developer mode only) -------------------
+            if (devMode) {
+                item { SettingsSectionLabel("Chromecast fixes") }
+                item {
+                    SettingsCard {
                         SwitchRow(
                             checked = castFixEndZombie,
                             onCheckedChange = onCastFixEndZombie,
@@ -312,12 +321,26 @@ fun SettingsScreen(
                             title = "Strict main-thread hops",
                             description = "Fail a connect fast with the hop's name when the main thread doesn't answer in 10 s, instead of hanging 20 s.",
                         )
+                    }
+                }
+                item { SectionFooter("One switch per fix from the 1.3.9 Chromecast repair. All on is the fixed behaviour. If a Chromecast still won't connect, turn them off one at a time and tap again after each; the one that fixes it names the culprit.") }
+
+                item { SettingsSectionLabel("Sonos PTP") }
+                item {
+                    SettingsCard {
                         SwitchRow(
                             checked = ptpWatchdog,
                             onCheckedChange = onPtpWatchdog,
                             title = "PTP watchdog fallback",
                             description = "If a Sonos stops answering PTP timing for 5 s, fall back to NTP, then AirPlay 1, instead of streaming silence.",
                         )
+                    }
+                }
+                item { SectionFooter("Mid-session PTP clock watchdog for Sonos speakers that use PTP timing.") }
+
+                item { SettingsSectionLabel("Connection and volume") }
+                item {
+                    SettingsCard {
                         SwitchRow(
                             checked = volumeReRank,
                             onCheckedChange = onVolumeReRank,
@@ -332,6 +355,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+                item { SectionFooter("Volume-key routing and speaker address tracking. Both are on by default.") }
             }
         }
     }
