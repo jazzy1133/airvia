@@ -1,5 +1,10 @@
 build/
+.gradle/
+local.properties
 *.apk
 *.idsig
 .tools/
 .worktrees/
+docs/superpowers/
+libs/
+build-manual/
