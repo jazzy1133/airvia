@@ -26,7 +26,8 @@ object Diagnostics {
         }
         sb.append(
             "Device: ${Build.MANUFACTURER} ${Build.MODEL} · " +
-                "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n",
+                "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · " +
+                "${Build.DISPLAY}\n",
         )
         sb.append(
             "Time: " +

@@ -293,6 +293,7 @@ class CastService : Service() {
         CastEngine.ptpForcedHostSaver = { host -> Prefs.savePtpForcedHost(this, host) }
         CastEngine.ptpForcedHostRemover = { host -> Prefs.removePtpForcedHost(this, host) }
         CastEngine.ptpWatchdogEnabled = { Prefs.ptpWatchdog(this) }
+        CastEngine.legacyAvrV2Enabled = { Prefs.legacyAvrV2(this) }
         try {
             com.opus.airvia.ap2.PtpMaster.setSenderIdentity(
                 Prefs.controllerIdentity(this).identifier,
@@ -630,6 +631,7 @@ class CastService : Service() {
         CastEngine.ptpForcedHostSaver = null
         CastEngine.ptpForcedHostRemover = null
         CastEngine.ptpWatchdogEnabled = null
+        CastEngine.legacyAvrV2Enabled = null
         unregisterNetworkCallback()
         try {
             watcher?.stop()

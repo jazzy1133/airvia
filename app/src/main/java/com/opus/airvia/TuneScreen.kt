@@ -85,6 +85,10 @@ fun TuneScreen(
     // Volume-session re-rank (1.3.15, issue #11) — one kill switch.
     volumeReRank: Boolean = true,
     onVolumeReRank: (Boolean) -> Unit = {},
+    // Legacy AVR session v2 (1.3.20, issue #14 round 3) — gated
+    // three-attempt ladder for old Denon/Pioneer-class receivers.
+    legacyAvrV2: Boolean = true,
+    onLegacyAvrV2: (Boolean) -> Unit = {},
     // Follow speaker address changes (1.3.18, issue #11) — live
     // re-resolve + moved-device eviction kill switch, default ON.
     followAddressChanges: Boolean = true,
@@ -677,6 +681,39 @@ fun TuneScreen(
                             "20 s so the hardware volume keys keep " +
                             "reaching the speaker instead of the phone.",
                         volumeReRank, onVolumeReRank,
+                    )
+                }
+            }
+        }
+
+        // --- Legacy AVR session v2 (1.3.20, issue #14) ----------------
+        item {
+            Text(
+                "Old AirPlay receivers",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    CastFixRow(
+                        "Legacy AVR session v2",
+                        "For old Denon/Pioneer-class AirPlay 1 receivers " +
+                            "that never answer RECORD: try the legacy " +
+                            "session without auth-setup first (audio " +
+                            "starts even if RECORD stays silent), then " +
+                            "with auth-setup, then encrypted. Only the " +
+                            "exact old-receiver signature is affected. " +
+                            "Off restores the previous session exactly.",
+                        legacyAvrV2, onLegacyAvrV2,
                     )
                 }
             }

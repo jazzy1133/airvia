@@ -225,6 +225,16 @@ object CastEngine {
     @Volatile
     var ptpWatchdogEnabled: (() -> Boolean)? = null
 
+    /**
+     * Set by the service: legacy AVR session v2 switch (1.3.20,
+     * issue #14 round 3, Tune "Legacy AVR session v2", default
+     * ON). ON = the three-attempt ladder for the exact legacy
+     * gate; OFF = exact 1.3.19 behaviour (auth-setup first, then
+     * one plain retry). Null (doctor/tests) = ON.
+     */
+    @Volatile
+    var legacyAvrV2Enabled: (() -> Boolean)? = null
+
     /** Placeholder now-playing info: title/artist + PNG artwork bytes. */
     class PlaceholderTrack(
         val title: String,
@@ -1172,15 +1182,57 @@ object CastEngine {
                     "— gated legacy session",
             )
         }
-        // (encrypt, legacySession) attempts; a legacy auth-setup
-        // failure appends one plain clear attempt (fresh socket).
+        // (encrypt, legacySession, legacyAttempt) attempts. Legacy
+        // gate + v2 ON (1.3.20, issue #14 round 3): the bounded
+        // three-attempt ladder, each on a fresh socket — (1)
+        // legacy shape without auth-first so audio-early RECORD
+        // finally executes, (2) OPTIONS -> static-key auth-setup
+        // (8 s cap) -> legacy shape, (3) RSA + audio-early. The
+        // ladder advances only on a hard handshake failure; a
+        // silent RECORD streams (audio-early) and ends the ladder.
+        // Legacy + v2 OFF: exact 1.3.19 — auth-setup first, and a
+        // legacy auth-setup failure appends one plain clear
+        // attempt (fresh socket). Non-legacy attempts unchanged.
+        val legacyV2 = legacy && (try {
+            legacyAvrV2Enabled?.invoke()
+        } catch (_: Exception) {
+            null
+        } ?: true)
+        if (legacy) {
+            LogBus.log(
+                "[engine] legacy AVR session " +
+                    if (legacyV2) {
+                        "v2 ladder (3 attempts) for '${sp.name}'"
+                    } else {
+                        "v1 (toggle OFF, 1.3.19 behaviour) for '${sp.name}'"
+                    },
+            )
+        }
+        val v1 = RaopConnection.LegacyAttempt.V1_AUTH_FIRST
         val attempts = when {
-            legacy -> mutableListOf(false to true)
-            "1" in etModes && "0" in etModes ->
-                mutableListOf(true to false, false to false)
-            "1" in etModes -> mutableListOf(true to false)
-            "0" in etModes -> mutableListOf(false to false)
-            else -> mutableListOf(true to false, false to false)
+            legacy && legacyV2 -> mutableListOf(
+                Triple(
+                    false, true,
+                    RaopConnection.LegacyAttempt.V2_NO_AUTH,
+                ),
+                Triple(
+                    false, true,
+                    RaopConnection.LegacyAttempt.V2_OPTIONS_AUTH,
+                ),
+                Triple(
+                    true, true,
+                    RaopConnection.LegacyAttempt.V2_RSA,
+                ),
+            )
+            legacy -> mutableListOf(Triple(false, true, v1))
+            "1" in etModes && "0" in etModes -> mutableListOf(
+                Triple(true, false, v1), Triple(false, false, v1),
+            )
+            "1" in etModes -> mutableListOf(Triple(true, false, v1))
+            "0" in etModes -> mutableListOf(Triple(false, false, v1))
+            else -> mutableListOf(
+                Triple(true, false, v1), Triple(false, false, v1),
+            )
         }
         var lastFailure: Exception? = null
         // 1.3.16 (issue #13): one RAOP password per runRaop call,
@@ -1205,7 +1257,8 @@ object CastEngine {
         var plainRetryUsed = false
         var attemptIndex = 0
         while (attemptIndex < attempts.size) {
-            val (encrypt, legacySession) = attempts[attemptIndex]
+            val (encrypt, legacySession, legacyAttempt) =
+                attempts[attemptIndex]
             attemptIndex++
             if (ss.stopRequested) return
             val conn = RaopConnection(
@@ -1219,6 +1272,7 @@ object CastEngine {
                     authMode == RaopConnection.AuthSetupMode.ON_403,
                 passwordProvider = raopPasswordProvider,
                 legacyMfiSession = legacySession,
+                legacyAttempt = legacyAttempt,
             )
             // Lip-sync trim (1.3.17, issue #8), read per attempt so
             // RSA/clear retries carry the current value.
@@ -1260,15 +1314,19 @@ object CastEngine {
                 } catch (_: Exception) {
                 }
                 ss.live = null
-                // Legacy auth-setup hang/error (1.3.18): one plain
-                // clear session on a fresh socket — today's exact
-                // behaviour — before giving up.
+                // Legacy v1 auth-setup hang/error (1.3.18; toggle
+                // OFF path since 1.3.20): one plain clear session
+                // on a fresh socket — 1.3.19's exact behaviour —
+                // before giving up. The v2 ladder never appends a
+                // plain attempt: its next rung is already queued.
                 if (legacySession &&
+                    legacyAttempt ==
+                    RaopConnection.LegacyAttempt.V1_AUTH_FIRST &&
                     e is RaopConnection.LegacyAuthSetupFailed &&
                     !plainRetryUsed && !ss.stopRequested
                 ) {
                     plainRetryUsed = true
-                    attempts.add(false to false)
+                    attempts.add(Triple(false, false, v1))
                     LogBus.log(
                         "[engine] legacy auth-setup failed for " +
                             "'${sp.name}' — retrying once with a plain session",

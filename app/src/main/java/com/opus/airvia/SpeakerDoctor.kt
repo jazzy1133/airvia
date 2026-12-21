@@ -142,29 +142,66 @@ object SpeakerDoctor {
         // et=4, otherwise /auth-setup only after an ANNOUNCE 403 —
         // a tone test must behave exactly like a real cast.
         val authMode = RaopConnection.authSetupMode(sp.raopEt ?: sp.et, sp.model)
-        // Legacy MFi AVR parity (1.3.18, issue #14 round 2): the
-        // gated session, exactly like a real cast; a legacy
-        // auth-setup failure retries once plain, also like the
-        // engine.
+        // Legacy MFi AVR parity (1.3.18, issue #14 round 2; v2
+        // ladder 1.3.20 round 3): the gated session exactly like
+        // a real cast, toggle included — v2 ON runs the same
+        // three attempts, OFF runs auth-first + one plain retry.
         val legacy = RoutePolicy.legacyMfiAvr(
             sp.features, sp.raopEt ?: sp.et, sp.model,
         )
-        fun toneConn(legacySession: Boolean) = RaopConnection(
-            sp.host, targetPort, NetUtil.localIp(), false,
+        val legacyV2 = legacy && (try {
+            CastEngine.legacyAvrV2Enabled?.invoke()
+        } catch (_: Exception) {
+            null
+        } ?: true)
+        fun toneConn(
+            legacySession: Boolean,
+            encrypt: Boolean = false,
+            attempt: RaopConnection.LegacyAttempt =
+                RaopConnection.LegacyAttempt.V1_AUTH_FIRST,
+        ) = RaopConnection(
+            sp.host, targetPort, NetUtil.localIp(), encrypt,
             requiresMfiAuth = !legacySession &&
                 authMode == RaopConnection.AuthSetupMode.UPFRONT,
             authSetupOn403 = !legacySession &&
                 authMode == RaopConnection.AuthSetupMode.ON_403,
             legacyMfiSession = legacySession,
+            legacyAttempt = attempt,
         )
         var conn = toneConn(legacy)
         return try {
-            try {
-                conn.connect()
-            } catch (e: RaopConnection.LegacyAuthSetupFailed) {
-                try { conn.teardown() } catch (_: Exception) {}
-                conn = toneConn(false)
-                conn.connect()
+            if (legacyV2) {
+                val ladder = listOf(
+                    false to RaopConnection.LegacyAttempt.V2_NO_AUTH,
+                    false to
+                        RaopConnection.LegacyAttempt.V2_OPTIONS_AUTH,
+                    true to RaopConnection.LegacyAttempt.V2_RSA,
+                )
+                var lastFailure: Exception? = null
+                var connected = false
+                for ((encrypt, attempt) in ladder) {
+                    conn = toneConn(true, encrypt, attempt)
+                    try {
+                        conn.connect()
+                        connected = true
+                        break
+                    } catch (e: Exception) {
+                        lastFailure = e
+                        try { conn.teardown() } catch (_: Exception) {}
+                    }
+                }
+                if (!connected) {
+                    throw lastFailure
+                        ?: IllegalStateException("RAOP failed")
+                }
+            } else {
+                try {
+                    conn.connect()
+                } catch (e: RaopConnection.LegacyAuthSetupFailed) {
+                    try { conn.teardown() } catch (_: Exception) {}
+                    conn = toneConn(false)
+                    conn.connect()
+                }
             }
             conn.pcmSource = ToneRaopSource()
             conn.startSender()
