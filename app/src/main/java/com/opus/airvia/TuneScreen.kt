@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** User-visible strings of the Tune screen (see SettingsText for why not R). */
@@ -48,7 +49,7 @@ internal object TuneText {
     const val custom = "Custom"
     const val reset = "Reset"
     const val preamp = "Preamp"
-    const val footer = "Shapes the sound on every speaker, live. Changes are saved and apply whenever you cast."
+    const val footer = "Shapes the sound on every speaker, live."
 }
 
 /**
@@ -178,23 +179,14 @@ fun TuneScreen(
                 ),
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    Text(
-                        "Line a speaker up with video or with another " +
-                            "speaker. Negative pulls its audio earlier, " +
-                            "positive delays it. AirPlay buffers about " +
-                            "1.5 s, so this trims the gap — it can't " +
-                            "remove it entirely. 0 is off. Applies live " +
-                            "while casting and is remembered per speaker.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    // Controls first, muted explanation last: same order as
+                    // the equalizer card above.
                     if (lipSyncSpeakers.isEmpty()) {
                         Text(
                             "No AirPlay speakers found yet — they appear " +
                                 "here once discovered.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
                         for (sp in lipSyncSpeakers) {
@@ -205,6 +197,17 @@ fun TuneScreen(
                             )
                         }
                     }
+                    Text(
+                        "Line a speaker up with video or with another " +
+                            "speaker. Negative pulls its audio earlier, " +
+                            "positive delays it. AirPlay buffers about " +
+                            "1.5 s, so this trims the gap — it can't " +
+                            "remove it entirely. 0 is off. Applies live " +
+                            "while casting and is remembered per speaker.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
                 }
             }
         }
@@ -221,15 +224,25 @@ private fun LipSyncRow(name: String, ms: Int, onChange: (Int) -> Unit) {
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.width(110.dp),
         )
-        Slider(
+        // Centered on 0 (off); snaps to 10 ms without 100 tick marks.
+        CenteredSlider(
             value = ms.toFloat(),
             onValueChange = { onChange(it.toInt()) },
             valueRange = LipSync.MIN_MS.toFloat()..LipSync.MAX_MS.toFloat(),
-            // 10 ms steps across ±500 ms, like CenturyPlay's slider.
-            steps = (LipSync.MAX_MS - LipSync.MIN_MS) / LipSync.STEP_MS - 1,
-            modifier = Modifier.weight(1f),
+            step = LipSync.STEP_MS.toFloat(),
+            modifier = Modifier
+                .weight(1f)
+                .semantics {
+                    contentDescription = "Lip-sync for $name"
+                    stateDescription = when {
+                        ms > 0 -> "plus $ms milliseconds"
+                        ms < 0 -> "minus ${-ms} milliseconds"
+                        else -> "off"
+                    }
+                },
         )
         Text(
             when {
@@ -262,10 +275,11 @@ private fun EqBandRow(label: String, db: Double, onChange: (Double) -> Unit) {
             modifier = Modifier.width(64.dp).clearAndSetSemantics {},
         )
         // Continuous track that snaps to whole dB: no 25 tick marks per row.
-        Slider(
+        CenteredSlider(
             value = db.toFloat(),
             onValueChange = { onChange(it.roundToInt().toDouble()) },
             valueRange = -12f..12f,
+            step = 1f,
             modifier = Modifier
                 .weight(1f)
                 .semantics {

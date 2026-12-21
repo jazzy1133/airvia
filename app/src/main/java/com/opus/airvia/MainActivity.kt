@@ -24,6 +24,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.List
@@ -923,7 +928,7 @@ class MainActivity : ComponentActivity() {
                                 maxLines = 1,
                                 modifier = Modifier.width(76.dp),
                             )
-                            Slider(
+                            CenteredSlider(
                                 value = optGains[band].toFloat(),
                                 onValueChange = { v ->
                                     val g = optGains.copyOf()
@@ -931,7 +936,7 @@ class MainActivity : ComponentActivity() {
                                     optGains = g
                                 },
                                 valueRange = -12f..12f,
-                                steps = 23,
+                                step = 1f,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
@@ -950,12 +955,18 @@ class MainActivity : ComponentActivity() {
                             maxLines = 1,
                             modifier = Modifier.width(76.dp),
                         )
+                        // Continuous, snapping to 10 ms (no 100 tick marks).
                         Slider(
                             value = optDelayMs.toFloat(),
-                            onValueChange = { optDelayMs = it.toInt() },
+                            onValueChange = { optDelayMs = (it / 10f).roundToInt() * 10 },
                             valueRange = 0f..1000f,
-                            steps = 99,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .semantics {
+                                    contentDescription = "Delay"
+                                    stateDescription = "$optDelayMs milliseconds"
+                                },
                         )
                         Text(
                             "$optDelayMs ms",
@@ -973,10 +984,15 @@ class MainActivity : ComponentActivity() {
                         )
                         Slider(
                             value = optMaxVol.toFloat(),
-                            onValueChange = { optMaxVol = it.toInt() },
+                            onValueChange = { optMaxVol = (it / 5f).roundToInt() * 5 },
                             valueRange = 10f..100f,
-                            steps = 17,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .semantics {
+                                    contentDescription = "Maximum volume"
+                                    stateDescription = "$optMaxVol percent"
+                                },
                         )
                         Text(
                             "$optMaxVol%",
