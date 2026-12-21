@@ -399,24 +399,11 @@ private fun SleepTimerDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 for (m in listOf(0, 15, 30, 45, 60, 90)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .selectable(
-                                selected = choice == m,
-                                role = Role.RadioButton,
-                                onClick = { choice = m },
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = choice == m, onClick = null)
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            if (m == 0) "Off" else "$m min",
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
+                    RadioOptionRow(
+                        selected = choice == m,
+                        onSelect = { choice = m },
+                        label = if (m == 0) "Off" else "$m min",
+                    )
                 }
             }
         },
@@ -650,9 +637,24 @@ private fun IpConnectCard(
     }
 }
 
-/** IPv4 address or a plain host name (letters, digits, dots, hyphens). */
-private fun isValidHost(h: String): Boolean {
-    val ipv4 = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""").matchEntire(h)
-    if (ipv4 != null) return ipv4.groupValues.drop(1).all { it.toInt() in 0..255 }
-    return Regex("""^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$""").matches(h)
+/** IP address (v4 or v6, via the platform parser) or a plain host name (letters, digits, dots, hyphens). */
+private fun isValidHost(h: String): Boolean =
+    android.net.InetAddresses.isNumericAddress(h) ||
+        (!h.all { it.isDigit() || it == '.' } &&
+            Regex("""^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$""").matches(h))
+
+/** One selectable radio option (whole row selects; the button itself is not separately clickable). */
+@Composable
+internal fun RadioOptionRow(selected: Boolean, onSelect: () -> Unit, label: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Spacer(Modifier.width(12.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
 }

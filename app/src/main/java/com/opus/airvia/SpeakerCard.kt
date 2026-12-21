@@ -414,28 +414,15 @@ private fun ConnectionDialog(
         text = {
             Column {
                 for (pref in ProtocolPref.values()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .selectable(
-                                selected = choice == pref,
-                                role = Role.RadioButton,
-                                onClick = { choice = pref },
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = choice == pref, onClick = null)
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            when (pref) {
-                                ProtocolPref.AUTO -> "Auto (recommended)"
-                                ProtocolPref.AP2 -> "AirPlay 2 first"
-                                ProtocolPref.RAOP -> "AirPlay 1 first"
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
+                    RadioOptionRow(
+                        selected = choice == pref,
+                        onSelect = { choice = pref },
+                        label = when (pref) {
+                            ProtocolPref.AUTO -> "Auto (recommended)"
+                            ProtocolPref.AP2 -> "AirPlay 2 first"
+                            ProtocolPref.RAOP -> "AirPlay 1 first"
+                        },
+                    )
                 }
                 if (hasPairing) {
                     Spacer(Modifier.height(8.dp))

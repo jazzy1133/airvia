@@ -31,6 +31,9 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -445,9 +448,11 @@ internal fun SwitchRow(
 }
 
 /**
- * Header for pages opened from Settings: a back arrow, the page title with an
- * optional subtitle, and optional trailing actions (M3 top-app-bar layout).
+ * Header for pages opened from Settings: a stock [TopAppBar] with a back arrow,
+ * the page title plus optional subtitle, and optional trailing actions.
+ * Transparent and inset-free: the page's own scaffold already pads for bars.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SubPageHeader(
     title: String,
@@ -455,32 +460,31 @@ internal fun SubPageHeader(
     subtitle: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onBack != null) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back to Settings",
-                )
+    TopAppBar(
+        title = {
+            Column {
+                SectionTitle(title)
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-        }
-        Column(
-            Modifier
-                .weight(1f)
-                .padding(start = if (onBack == null) 16.dp else 4.dp),
-        ) {
-            SectionTitle(title)
-            if (subtitle != null) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        },
+        navigationIcon = {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back to Settings",
+                    )
+                }
             }
-        }
-        actions()
-    }
+        },
+        actions = actions,
+        windowInsets = WindowInsets(0),
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+    )
 }
