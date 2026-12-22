@@ -39,7 +39,7 @@ internal object SettingsText {
     const val settings_updates_default = "Stable releases from GitHub."
     const val settings_updates_check = "Check now"
     const val settings_dev_title = "Developer mode"
-    const val settings_dev_summary = "Show speaker addresses, connection details, Connect by IP, Speaker Doctor and the log."
+    const val settings_dev_summary = "Advanced options for troubleshooting and tuning: playback switches, Chromecast and Sonos fixes, connection details and log."
     const val settings_dev_placeholder_title = "Show Airvia as track info"
     const val settings_dev_placeholder_summary = "When an app provides none, speakers show the Airvia name and logo. Real track info always replaces it."
     const val settings_dev_open_log = "Open connection log"

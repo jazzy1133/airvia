@@ -201,25 +201,6 @@ fun SettingsScreen(
                 }
             }
 
-            // --- Playback ---------------------------------------------
-            item { SettingsSectionLabel(SettingsText.settings_section_playback) }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        checked = hiRes,
-                        onCheckedChange = onHiRes,
-                        title = SettingsText.settings_hires_title,
-                        description = SettingsText.settings_hires_summary,
-                    )
-                    SwitchRow(
-                        checked = autoReconnect,
-                        onCheckedChange = onAutoReconnect,
-                        title = SettingsText.settings_reconnect_title,
-                        description = SettingsText.settings_reconnect_summary,
-                    )
-                }
-            }
-
             // --- Updates ----------------------------------------------
             item { SettingsSectionLabel(SettingsText.settings_section_updates) }
             item {
@@ -263,12 +244,6 @@ fun SettingsScreen(
                         description = SettingsText.settings_dev_summary,
                     )
                     if (devMode) {
-                        SwitchRow(
-                            checked = placeholderEnabled,
-                            onCheckedChange = onTogglePlaceholder,
-                            title = SettingsText.settings_dev_placeholder_title,
-                            description = SettingsText.settings_dev_placeholder_summary,
-                        )
                         ListItem(
                             modifier = Modifier.clickable(onClick = onOpenLogs),
                             colors = rowColors(),
@@ -278,6 +253,33 @@ fun SettingsScreen(
                             trailingContent = {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                             },
+                        )
+                    }
+                }
+            }
+
+            // --- Playback (developer mode only) -----------------------
+            if (devMode) {
+                item { SettingsSectionLabel(SettingsText.settings_section_playback) }
+                item {
+                    SettingsCard {
+                        SwitchRow(
+                            checked = hiRes,
+                            onCheckedChange = onHiRes,
+                            title = SettingsText.settings_hires_title,
+                            description = SettingsText.settings_hires_summary,
+                        )
+                        SwitchRow(
+                            checked = autoReconnect,
+                            onCheckedChange = onAutoReconnect,
+                            title = SettingsText.settings_reconnect_title,
+                            description = SettingsText.settings_reconnect_summary,
+                        )
+                        SwitchRow(
+                            checked = placeholderEnabled,
+                            onCheckedChange = onTogglePlaceholder,
+                            title = SettingsText.settings_dev_placeholder_title,
+                            description = SettingsText.settings_dev_placeholder_summary,
                         )
                     }
                 }
@@ -326,7 +328,7 @@ fun SettingsScreen(
                         )
                     }
                 }
-                item { SectionFooter("One switch per fix from the 1.3.9 Chromecast repair. All on is the fixed behaviour. If a Chromecast still won't connect, turn them off one at a time and tap again after each; the one that fixes it names the culprit.") }
+                item { SectionFooter("If Chromecast doesn't connect, turn switches off one at a time and tap again after each.") }
 
                 item { SettingsSectionLabel("Sonos PTP") }
                 item {
@@ -339,7 +341,6 @@ fun SettingsScreen(
                         )
                     }
                 }
-                item { SectionFooter("Mid-session PTP clock watchdog for Sonos speakers that use PTP timing.") }
 
                 item { SettingsSectionLabel("Connection and volume") }
                 item {
@@ -358,7 +359,6 @@ fun SettingsScreen(
                         )
                     }
                 }
-                item { SectionFooter("Volume-key routing and speaker address tracking. Both are on by default.") }
             }
         }
     }

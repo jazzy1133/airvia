@@ -165,7 +165,7 @@ fun TuneScreen(
         // --- Lip-sync trim (1.3.17, issue #8) -------------------------
         item {
             Text(
-                "Lip-sync",
+                "Lip-sync for AirPlay",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.semantics { heading() },
@@ -183,8 +183,7 @@ fun TuneScreen(
                     // the equalizer card above.
                     if (lipSyncSpeakers.isEmpty()) {
                         Text(
-                            "No AirPlay speakers found yet — they appear " +
-                                "here once discovered.",
+                            "No AirPlay speakers connected",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -202,7 +201,7 @@ fun TuneScreen(
                             "speaker. Negative pulls its audio earlier, " +
                             "positive delays it. AirPlay buffers about " +
                             "1.5 s, so this trims the gap — it can't " +
-                            "remove it entirely. 0 is off. Applies live " +
+                            "remove it entirely. Applies live " +
                             "while casting and is remembered per speaker.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -253,7 +252,8 @@ private fun LipSyncRow(name: String, ms: Int, onChange: (Int) -> Unit) {
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
-            modifier = Modifier.width(64.dp),
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(72.dp),
         )
     }
 }

@@ -207,16 +207,8 @@ fun CastScreen(
 
         item {
             Text(
-                if (devMode) {
-                    "Android only lets apps capture audio that allows it — some apps " +
-                        "and DRM content stay silent (a platform rule every caster has). " +
-                        "AirPlay adds a second or so of delay: made for music and " +
-                        "podcasts, not lip-sync video. Multi-speaker playback is " +
-                        "near-synchronized, not sample-exact."
-                } else {
-                    "Some apps and protected content can't be shared and will stay " +
-                        "silent. Best for music and podcasts, not video."
-                },
+                "Some apps and protected content can't be shared and will stay " +
+                    "silent. Best for music and podcasts, not video.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
