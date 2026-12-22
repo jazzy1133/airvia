@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.List
@@ -70,6 +76,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val REQ_NOTIF = 43
 
+        /** How long the scan spinner shows after open/rescan. */
+        private const val SCAN_WINDOW_MS = 8_000L
+
         /** Intent extra (String): speaker name/IP to auto-cast to —
          *  set by the Tasker/MacroDroid receiver (1.3.0). */
         const val EXTRA_AUTO_CAST = "com.opus.airvia.AUTO_CAST"
@@ -116,6 +125,9 @@ class MainActivity : ComponentActivity() {
 
     // Compose-observable UI state (written from engine/discovery callbacks).
     private var tab by mutableStateOf(0)
+    /** Settings sub-page: the connection log (developer mode only). */
+    private var showLogs by mutableStateOf(false)
+    private var showApps by mutableStateOf(false)
     private var airplaySpeakers by mutableStateOf<List<Speaker>>(emptyList())
     private var dlnaSpeakers by mutableStateOf<List<Speaker>>(emptyList())
     private var castSpeakers by mutableStateOf<List<Speaker>>(emptyList())
@@ -131,6 +143,7 @@ class MainActivity : ComponentActivity() {
     private var hostInput by mutableStateOf("")
     private var portInput by mutableStateOf("7000")
     private var sleepMinutes by mutableStateOf(CastEngine.sleepMinutes)
+    private var sleepRemainingMin by mutableStateOf(0)
     private var lastSpeaker by mutableStateOf<Speaker?>(null)
     private var eqGains by mutableStateOf(DoubleArray(DspProcessor.BAND_COUNT))
     private var eqPreamp by mutableStateOf(0.0)
@@ -145,6 +158,11 @@ class MainActivity : ComponentActivity() {
 
     // HAP PIN prompt (driven by PinRequestBus from the engine thread).
     private var pinPromptSpeaker by mutableStateOf<String?>(null)
+    private var devMode by mutableStateOf(false)
+    private var audible by mutableStateOf(true)
+    /** Per-speaker status; reassigned by the 400 ms sync, and Compose's
+     *  structural equality skips recomposition when nothing changed. */
+    private var speakerStatuses by mutableStateOf<Map<String, SpeakerStatus>>(emptyMap())
     private var pinPromptPurpose by mutableStateOf<PinRequestBus.PinPurpose?>(null)
     private var pinText by mutableStateOf("")
 
@@ -158,8 +176,18 @@ class MainActivity : ComponentActivity() {
      * behave like a warm one (issue #5).
      */
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    /** The spinner shows for a short window after a (re)scan, not forever:
+     *  discovery keeps listening in the background regardless. */
+    private val scanWindowEnd = Runnable { scanning = false }
+
+    private fun beginScanWindow() {
+        scanning = true
+        mainHandler.removeCallbacks(scanWindowEnd)
+        mainHandler.postDelayed(scanWindowEnd, SCAN_WINDOW_MS)
+    }
+
     private val zeroResultsRecheck = Runnable {
-        if (scanning && airplaySpeakers.isEmpty()) {
+        if (airplaySpeakers.isEmpty()) {
             LogBus.log("[ui] no speakers found yet — re-browsing")
             discovery?.restartBrowse()
         }
@@ -174,6 +202,10 @@ class MainActivity : ComponentActivity() {
             requestCaptureConsent()
         } else {
             LogBus.log("[ui] microphone permission denied — needed by Android for audio capture")
+            pendingSpeaker?.let {
+                CastEngine.setStatus(it, SpeakerStatus(StatusKind.CONSENT_DENIED, "microphone permission denied"))
+            }
+            pendingSpeaker = null
         }
     }
 
@@ -186,6 +218,9 @@ class MainActivity : ComponentActivity() {
             startForegroundService(CastService.startIntent(this, result.resultCode, data, sp))
         } else {
             LogBus.log("[ui] capture consent denied — cannot cast without it")
+            sp?.let {
+                CastEngine.setStatus(it, SpeakerStatus(StatusKind.CONSENT_DENIED, "capture consent denied"))
+            }
         }
         pendingSpeaker = null
     }
@@ -193,6 +228,9 @@ class MainActivity : ComponentActivity() {
     private val engineListener: (CastEngine.State) -> Unit = { syncFromEngine() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Draw behind the status and navigation bars (M3 edge-to-edge);
+        // Scaffold/TopAppBar/NavigationBar consume the insets themselves.
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         CrashLogAndroid.init(this)
         PhoneSilencer.healIfStale(this)
@@ -204,6 +242,7 @@ class MainActivity : ComponentActivity() {
         themeMode = themeModeOf(this)
         hiRes = Prefs.hiRes48k(this)
         autoReconnect = Prefs.autoReconnect(this)
+        devMode = Prefs.devMode(this)
         castFixEndZombie = Prefs.castFixEndZombie(this)
         castFixWaitForClient = Prefs.castFixWaitForClient(this)
         castFixAsyncInit = Prefs.castFixAsyncInit(this)
@@ -251,11 +290,12 @@ class MainActivity : ComponentActivity() {
                         syncFromEngine()
                         nowPlaying = NowPlaying.current
                         pinPromptSpeaker = PinRequestBus.pendingSpeaker
+                        speakerStatuses = computeStatuses()
                         pinPromptPurpose = PinRequestBus.pendingPurpose
                         if (pinPromptSpeaker == null && pinText.isNotEmpty()) {
                             pinText = ""
                         }
-                        if (tab == 2) logLines = LogBus.snapshot()
+                        if (tab == 2 && showLogs) logLines = LogBus.snapshot()
                         if (tab == 1) refreshLipSyncValues()
                         resolvePendingAutoCast()
                         refreshProtocolPrefs()
@@ -415,7 +455,7 @@ class MainActivity : ComponentActivity() {
         // transitions so the next tester log shows exactly when the
         // user is in Airvia vs another app — no reconstruction.
         LogBus.log("[app] foreground")
-        scanning = true
+        beginScanWindow()
         lastSpeaker = Prefs.lastSpeaker(this)
         metaAccessGranted = NowPlaying.accessGranted(this)
         discovery?.start()
@@ -429,6 +469,7 @@ class MainActivity : ComponentActivity() {
         // 1.3.15 diagnostics (round-2 research §7.1): see onResume.
         LogBus.log("[app] background")
         scanning = false
+        mainHandler.removeCallbacks(scanWindowEnd)
         mainHandler.removeCallbacks(zeroResultsRecheck)
         discovery?.stop()
         super.onPause()
@@ -439,16 +480,38 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    /** Per-speaker status for every listed speaker (merges live state,
+     *  the engine's remembered last result, reconnect and PIN prompt). */
+    private fun computeStatuses(): Map<String, SpeakerStatus> {
+        return (airplaySpeakers + dlnaSpeakers + castSpeakers).associate { sp ->
+            val live = when (sessionStates[sp.key]) {
+                CastEngine.State.CONNECTING -> LiveState.CONNECTING
+                CastEngine.State.STREAMING -> LiveState.STREAMING
+                CastEngine.State.ERROR -> LiveState.ERROR
+                else -> LiveState.NONE
+            }
+            sp.key to StatusResolver.resolve(
+                live = live,
+                sticky = CastEngine.lastStatusFor(sp),
+                reconnecting = CastEngine.isReconnecting(sp),
+                pinPrompt = pinPromptSpeaker == sp.name,
+            )
+        }
+    }
+
     private fun syncFromEngine() {
         castState = CastEngine.state
         castError = CastEngine.lastError
         sleepMinutes = CastEngine.sleepMinutes
+        sleepRemainingMin = CastEngine.sleepRemainingMinutes()
         val sessions = CastEngine.snapshot()
         activeSpeakers = sessions.map { it.speaker }
         sessionStates = sessions.associate { it.speaker.key to it.state }
         sessionVolumes = sessions.associate { it.speaker.key to it.volumePct }
         sessionProtocols = sessions.associate { it.speaker.key to it.protocol }
         sessionMuted = sessions.associate { it.speaker.key to it.muted }
+        audible = CastEngine.isAudible
+        speakerStatuses = computeStatuses()
     }
 
     /**
@@ -582,32 +645,35 @@ class MainActivity : ComponentActivity() {
                 NavigationBar {
                     NavigationBarItem(
                         selected = tab == 0,
-                        onClick = { tab = 0 },
+                        onClick = { tab = 0; showLogs = false; showApps = false },
                         icon = { SpeakerIcon() },
                         label = { Text("Cast") },
                     )
                     NavigationBarItem(
                         selected = tab == 1,
-                        onClick = {
-                            tab = 1
-                            metaAccessGranted = NowPlaying.accessGranted(this@MainActivity)
-                        },
-                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                        onClick = { tab = 1; showLogs = false; showApps = false },
+                        icon = { TuneIcon() },
                         label = { Text("Tune") },
                     )
                     NavigationBarItem(
                         selected = tab == 2,
                         onClick = {
                             tab = 2
-                            logLines = LogBus.snapshot()
+                            showLogs = false
+                            showApps = false
+                            metaAccessGranted = NowPlaying.accessGranted(this@MainActivity)
                         },
-                        icon = { Icon(Icons.Filled.List, contentDescription = null) },
-                        label = { Text("Log") },
+                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                        label = { Text("Settings") },
                     )
                 }
             },
         ) { inner ->
             Box(Modifier.padding(inner)) {
+                androidx.activity.compose.BackHandler(enabled = (showLogs || showApps) && tab == 2) {
+                    showLogs = false
+                    showApps = false
+                }
                 when (tab) {
                     0 -> CastScreen(
                         castState = castState,
@@ -626,6 +692,13 @@ class MainActivity : ComponentActivity() {
                         onPairWithPin = { sp -> pairWithPin(sp) },
                         protocolPrefs = protocolPrefs,
                         pairings = pairings,
+                        devMode = devMode,
+                        audible = audible,
+                        statuses = speakerStatuses,
+                        onForgetPairing = { sp ->
+                            Prefs.forgetCredentials(this@MainActivity, sp)
+                            refreshProtocolPrefs()
+                        },
                         onProtocolPref = { sp, pref ->
                             Prefs.saveProtocolPref(this@MainActivity, sp, pref)
                             refreshProtocolPrefs()
@@ -653,6 +726,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onStopAll = { stopCasting() },
                         onRescan = {
+                            beginScanWindow()
                             discovery?.stop()
                             discovery?.start()
                             runDlnaScan()
@@ -665,9 +739,11 @@ class MainActivity : ComponentActivity() {
                             CastEngine.setMuted(sp, !CastEngine.isMuted(sp))
                             syncFromEngine()
                         },
-                        sleepMinutes = sleepMinutes,
-                        onSleepTimer = { CastEngine.setSleepTimer(it) },
                         lastSpeaker = lastSpeaker,
+                        nowPlaying = nowPlaying,
+                        sleepMinutes = sleepMinutes,
+                        sleepRemainingMin = sleepRemainingMin,
+                        onSleepTimer = { CastEngine.setSleepTimer(it); syncFromEngine() },
                     )
                     1 -> TuneScreen(
                         eqGains = eqGains,
@@ -678,7 +754,48 @@ class MainActivity : ComponentActivity() {
                             Eq.apply(gains, preamp)
                             Prefs.saveEq(this@MainActivity, gains, preamp)
                         },
-                        nowPlaying = nowPlaying,
+                        lipSyncSpeakers = lipSyncSpeakers(),
+                        lipSyncValues = lipSyncValues,
+                        onLipSyncChange = { sp, ms ->
+                            val clamped = LipSync.clamp(ms)
+                            lipSyncValues = lipSyncValues + (sp.key to clamped)
+                            Prefs.saveLipSyncMs(this@MainActivity, sp, clamped)
+                            CastEngine.setDelay(sp, clamped)
+                        },
+                    )
+                    else -> if (showLogs && devMode) LogScreen(
+                        lines = logLines,
+                        onCopy = { copyLog() },
+                        onShare = { shareLog() },
+                        onClear = {
+                            LogBus.clear()
+                            logLines = emptyList()
+                        },
+                        onBack = { showLogs = false },
+                    ) else if (showApps) AppCaptureScreen(
+                        apps = installedApps,
+                        selectedApps = selectedApps,
+                        onToggleApp = { pkg, checked ->
+                            val updated = selectedApps.toMutableSet()
+                            if (checked) updated.add(pkg) else updated.remove(pkg)
+                            selectedApps = updated
+                            Prefs.saveCapturePackages(this@MainActivity, updated)
+                        },
+                        onCaptureAllApps = {
+                            selectedApps = emptySet()
+                            Prefs.saveCapturePackages(this@MainActivity, emptySet())
+                        },
+                        onBack = { showApps = false },
+                    ) else SettingsScreen(
+                        devMode = devMode,
+                        onDevMode = { on ->
+                            devMode = on
+                            Prefs.saveDevMode(this@MainActivity, on)
+                        },
+                        onOpenLogs = {
+                            logLines = LogBus.snapshot()
+                            showLogs = true
+                        },
                         metaAccessGranted = metaAccessGranted,
                         placeholderEnabled = placeholderMeta,
                         onTogglePlaceholder = { enabled ->
@@ -697,14 +814,8 @@ class MainActivity : ComponentActivity() {
                             } catch (_: Exception) {
                             }
                         },
-                        apps = installedApps,
                         selectedApps = selectedApps,
-                        onToggleApp = { pkg, checked ->
-                            val updated = selectedApps.toMutableSet()
-                            if (checked) updated.add(pkg) else updated.remove(pkg)
-                            selectedApps = updated
-                            Prefs.saveCapturePackages(this@MainActivity, updated)
-                        },
+                        onOpenApps = { showApps = true },
                         onCaptureAllApps = {
                             selectedApps = emptySet()
                             Prefs.saveCapturePackages(this@MainActivity, emptySet())
@@ -780,25 +891,8 @@ class MainActivity : ComponentActivity() {
                                 this@MainActivity, enabled,
                             )
                         },
-                        lipSyncSpeakers = lipSyncSpeakers(),
-                        lipSyncValues = lipSyncValues,
-                        onLipSyncChange = { sp, ms ->
-                            val clamped = LipSync.clamp(ms)
-                            lipSyncValues = lipSyncValues + (sp.key to clamped)
-                            Prefs.saveLipSyncMs(this@MainActivity, sp, clamped)
-                            CastEngine.setDelay(sp, clamped)
-                        },
                         updateStatus = updateStatus,
                         onCheckUpdates = { maybeCheckUpdates(force = true) },
-                    )
-                    else -> LogScreen(
-                        lines = logLines,
-                        onCopy = { copyLog() },
-                        onShare = { shareLog() },
-                        onClear = {
-                            LogBus.clear()
-                            logLines = emptyList()
-                        },
                     )
                 }
             }
@@ -842,7 +936,7 @@ class MainActivity : ComponentActivity() {
                                 maxLines = 1,
                                 modifier = Modifier.width(76.dp),
                             )
-                            Slider(
+                            CenteredSlider(
                                 value = optGains[band].toFloat(),
                                 onValueChange = { v ->
                                     val g = optGains.copyOf()
@@ -850,7 +944,7 @@ class MainActivity : ComponentActivity() {
                                     optGains = g
                                 },
                                 valueRange = -12f..12f,
-                                steps = 23,
+                                step = 1f,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
@@ -869,12 +963,18 @@ class MainActivity : ComponentActivity() {
                             maxLines = 1,
                             modifier = Modifier.width(76.dp),
                         )
+                        // Continuous, snapping to 10 ms (no 100 tick marks).
                         Slider(
                             value = optDelayMs.toFloat(),
-                            onValueChange = { optDelayMs = it.toInt() },
+                            onValueChange = { optDelayMs = (it / 10f).roundToInt() * 10 },
                             valueRange = 0f..1000f,
-                            steps = 99,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .semantics {
+                                    contentDescription = "Delay"
+                                    stateDescription = "$optDelayMs milliseconds"
+                                },
                         )
                         Text(
                             "$optDelayMs ms",
@@ -892,10 +992,15 @@ class MainActivity : ComponentActivity() {
                         )
                         Slider(
                             value = optMaxVol.toFloat(),
-                            onValueChange = { optMaxVol = it.toInt() },
+                            onValueChange = { optMaxVol = (it / 5f).roundToInt() * 5 },
                             valueRange = 10f..100f,
-                            steps = 17,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .semantics {
+                                    contentDescription = "Maximum volume"
+                                    stateDescription = "$optMaxVol percent"
+                                },
                         )
                         Text(
                             "$optMaxVol%",
@@ -1145,6 +1250,7 @@ class MainActivity : ComponentActivity() {
     private fun beginCast(tapped: Speaker) {
         val sp = resolveForCast(tapped)
         if (CastEngine.sessionFor(sp) != null) return
+        CastEngine.clearStatus(sp)
         if (CastEngine.hasLiveSource) {
             try {
                 startService(CastService.startIntent(this, 0, null, sp))

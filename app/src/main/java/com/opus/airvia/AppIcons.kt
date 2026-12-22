@@ -37,16 +37,36 @@ fun SpeakerIcon(
 fun VolumeDownIcon(
     modifier: Modifier = Modifier,
     tint: Color = LocalContentColor.current,
+    contentDescription: String? = "Volume down",
 ) {
-    Icon(painterResource(drawableId("ic_volume_down")), contentDescription = "Volume down", modifier = modifier, tint = tint)
+    Icon(painterResource(drawableId("ic_volume_down")), contentDescription = contentDescription, modifier = modifier, tint = tint)
+}
+
+@Composable
+fun VolumeOffIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+    contentDescription: String? = "Muted",
+) {
+    Icon(painterResource(drawableId("ic_volume_off")), contentDescription = contentDescription, modifier = modifier, tint = tint)
 }
 
 @Composable
 fun VolumeUpIcon(
     modifier: Modifier = Modifier,
     tint: Color = LocalContentColor.current,
+    contentDescription: String? = "Volume up",
 ) {
-    Icon(painterResource(drawableId("ic_volume_up")), contentDescription = "Volume up", modifier = modifier, tint = tint)
+    Icon(painterResource(drawableId("ic_volume_up")), contentDescription = contentDescription, modifier = modifier, tint = tint)
+}
+
+@Composable
+fun TimerIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+    contentDescription: String? = "Sleep timer",
+) {
+    Icon(painterResource(drawableId("ic_timer")), contentDescription = contentDescription, modifier = modifier, tint = tint)
 }
 
 @Composable
@@ -63,4 +83,12 @@ fun CopyIcon(
     tint: Color = LocalContentColor.current,
 ) {
     Icon(painterResource(drawableId("ic_content_copy")), contentDescription = "Copy log", modifier = modifier, tint = tint)
+}
+
+@Composable
+fun TuneIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+) {
+    Icon(painterResource(drawableId("ic_tune")), contentDescription = null, modifier = modifier, tint = tint)
 }
