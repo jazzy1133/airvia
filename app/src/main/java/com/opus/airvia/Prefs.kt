@@ -172,6 +172,19 @@ object Prefs {
         prefs(ctx).edit().putBoolean("volume_rerank", enabled).apply()
     }
 
+    // --- Legacy AVR session v2 (1.3.20, issue #14 round 3) -------------
+    // Three-attempt ladder for the exact legacy MFi AVR gate
+    // (Denon AVR-X1000 class). Default ON; exposed in the Tune tab
+    // ("Legacy AVR session v2") so the trial can be bisected one
+    // flip at a time — OFF is exact 1.3.19 behaviour.
+
+    fun legacyAvrV2(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("legacy_avr_v2", true)
+
+    fun saveLegacyAvrV2(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("legacy_avr_v2", enabled).apply()
+    }
+
     // --- EQ ------------------------------------------------------------
 
     fun eqGains(ctx: Context): DoubleArray {

@@ -92,6 +92,37 @@ fun main() {
         resend0[2] == 0.toByte() && resend0[3] == 0.toByte(),
     )
 
+    // --- Timing reply 0xD3 (issue #10, shairport-sync silence) ---
+    // A receiver's 0xD2 request carries its sendtime at offset 8 and
+    // zeroes at offset 24. The reply must echo the sendtime as reftime
+    // at 8, put receive at 16 and transmit at 24 (pyatv TimingPacket).
+    // The old code had all three shifted one slot, so transmit read 0.
+    fun putU64(b: ByteArray, off: Int, v: Long) {
+        for (i in 0 until 8) b[off + i] = (v ushr ((7 - i) * 8)).toByte()
+    }
+    val treq = ByteArray(32)
+    treq[0] = 0x80.toByte()
+    treq[1] = 0xD2.toByte()
+    treq[2] = 0.toByte()
+    treq[3] = 7.toByte()
+    putU64(treq, 8, 0x1122334455667788L) // request sendtime
+    val rx = 0x2233445566778899L
+    val tx = 0x3344556677889900L
+    val trep = RaopConnection.buildTimingReply(treq, rx, tx)
+    check("timing reply: 32 bytes", trep.size == 32)
+    check("timing reply: byte1 is 0xD3", trep[1] == 0xD3.toByte())
+    check("timing reply: seq field is 7", trep[2] == 0.toByte() && trep[3] == 7.toByte())
+    check(
+        "timing reply: reftime echoes request sendtime",
+        u64(trep, 8) == 0x1122334455667788L,
+    )
+    check("timing reply: recvtime at 16", u64(trep, 16) == rx)
+    check("timing reply: sendtime at 24 is transmit (not 0)", u64(trep, 24) == tx)
+    check(
+        "timing reply: constant is 0.25 s of lead",
+        RaopConnection.RAOP_AUDIO_LEAD_FRAMES == 11025,
+    )
+
     if (failures > 0) {
         println("RESULT: $failures FAILURES")
         kotlin.system.exitProcess(1)

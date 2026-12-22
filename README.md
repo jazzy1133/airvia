@@ -70,8 +70,10 @@ IP, Speaker Doctor and the connection log.
 
 ## Building
 
-**Release gate:** the manual shell build (`./build.sh`, `scripts/`) plus the
-JVM self-tests in `tests/` remain the release gate.
+Airvia builds two ways — **Gradle** and the **manual shell build** — and
+both are present in this repo. The manual build plus the JVM test harness
+remain the release gate; Gradle is the contributor-friendly path (and what
+Android Studio opens).
 
 **Gradle (Kotlin 2.1, AGP 8.7, Compose)** needs JDK 17+ and the Android SDK
 (platform 34, build-tools 34.0.0):
@@ -85,10 +87,20 @@ JVM self-tests in `tests/` remain the release gate.
 If the SDK isn't auto-detected, export `ANDROID_HOME` or create
 `local.properties` with `sdk.dir=/path/to/sdk`.
 
-Release APKs are signed with your own keystore, supplied through Gradle
+Gradle release signing uses your own keystore, supplied through Gradle
 properties or environment variables: `AIRVIA_KEYSTORE`,
 `AIRVIA_KEYSTORE_PASSWORD`, `AIRVIA_KEY_ALIAS` and optionally
 `AIRVIA_KEY_PASSWORD`. Without them `assembleRelease` produces an unsigned APK.
+
+**Manual build (release gate)** — a shell script (JDK 17 + Android SDK 34 +
+kotlin-compiler-embeddable 2.1.0, dependencies resolved by
+`scripts/download_deps.py`):
+
+```sh
+python3 scripts/download_deps.py   # resolve dependencies (first run)
+bash scripts/manual_build.sh       # -> build-manual/apk/airvia.apk
+bash tests-harness/run_all.sh   # JVM self-test suites in tests/
+```
 
 ## How it works
 

@@ -101,7 +101,51 @@ class RaopConnection(
      * non-gated receiver keeps today's bytes exactly.
      */
     private val legacyMfiSession: Boolean = false,
+    /**
+     * Which legacy shape to run (1.3.20, issue #14 round 3). Only
+     * consulted when [legacyMfiSession] is true. Default
+     * [LegacyAttempt.V1_AUTH_FIRST] is the exact 1.3.18/1.3.19
+     * behaviour (auth-setup first, then ANNOUNCE) — the Tune toggle
+     * "Legacy AVR session v2" OFF path. The v2 attempts are the
+     * bounded ladder in [LegacyAttempt]; the caller (CastEngine)
+     * runs them in order, each on a fresh socket, only for the
+     * exact legacy gate. Non-gated receivers never see any of this.
+     */
+    private val legacyAttempt: LegacyAttempt = LegacyAttempt.V1_AUTH_FIRST,
 ) {
+    /**
+     * Legacy session shapes (1.3.20, issue #14 round 3). ChrisS85's
+     * 1.3.19 log proved auth-setup-first is never answered by the
+     * Denon, so the audio-early RECORD behind it never executed on
+     * hardware. The v2 ladder finally runs it, then the two
+     * remaining untried forms, each bounded and log-labelled:
+     *  1. legacy shape with NO auth-setup (OPTIONS static challenge
+     *     -> ANNOUNCE random challenge, swapped o=/c=, clear SDP ->
+     *     SETUP -> audio-early RECORD);
+     *  2. OPTIONS -> auth-setup (no X-Apple-*, static pyatv/OwnTone
+     *     key body, 8 s cap) -> same legacy ANNOUNCE/SETUP/RECORD;
+     *  3. RSA (rsaaeskey/aesiv SDP, encrypted audio) with the same
+     *     legacy shape and audio-early RECORD, no auth-setup.
+     * A RECORD that stays silent is NOT a failure of an attempt —
+     * audio+sync start anyway and the session streams (that is the
+     * hypothesis under test); the ladder only advances on a hard
+     * handshake failure (ANNOUNCE/SETUP refused or timed out, fast
+     * RECORD error, auth-setup hang in attempt 2).
+     */
+    enum class LegacyAttempt {
+        /** 1.3.18/1.3.19: auth-setup first (CSeq 1), no OPTIONS. */
+        V1_AUTH_FIRST,
+
+        /** v2 attempt 1: OPTIONS, no auth-setup, clear, audio-early. */
+        V2_NO_AUTH,
+
+        /** v2 attempt 2: OPTIONS -> static-key auth-setup (8 s). */
+        V2_OPTIONS_AUTH,
+
+        /** v2 attempt 3: OPTIONS, no auth-setup, RSA, audio-early. */
+        V2_RSA,
+    }
+
     /**
      * The gated legacy auth-setup-first exchange hung or errored
      * (1.3.18, issue #14 round 2): the socket is already closed;
@@ -544,14 +588,77 @@ class RaopConnection(
      * stream stays in sync, which rtspExchangeBytes does.
      */
     private fun authSetup(): Int {
-        val keys = X25519.generateKeyPair()
-        val resp = rtspExchangeBytes(
-            "POST", "/auth-setup", emptyMap(),
-            buildAuthSetupBody(keys.publicKey), "application/octet-stream",
-            authRetry = false,
-        )
+        val resp = authSetupExchange(staticKey = false)
         LogBus.log("[raop] auth-setup -> ${resp.status} (MFi gate; response ignored)")
         return resp.status
+    }
+
+    /**
+     * One /auth-setup exchange. [staticKey] selects the static
+     * pyatv/OwnTone Curve25519 public key instead of a fresh
+     * X25519 keypair (1.3.20, issue #14 round 3 attempt 2 — the
+     * one body form never tried on the Denon; key content is
+     * almost certainly not validated, but the trial must match
+     * the documented OwnTone/PipeWire form exactly). The default
+     * fresh-key form is byte-identical to before for every
+     * existing caller (AirPort upfront, ANNOUNCE-403, v1 legacy).
+     */
+    private fun authSetupExchange(staticKey: Boolean): RtspResponse {
+        val publicKey = if (staticKey) {
+            STATIC_AUTH_SETUP_PUBLIC_KEY
+        } else {
+            X25519.generateKeyPair().publicKey
+        }
+        return rtspExchangeBytes(
+            "POST", "/auth-setup", emptyMap(),
+            buildAuthSetupBody(publicKey), "application/octet-stream",
+            authRetry = false,
+        )
+    }
+
+    /**
+     * Legacy v2 attempt 2 auth-setup (1.3.20, issue #14 round 3):
+     * OPTIONS has already run; this is the documented
+     * OwnTone/PipeWire sequence — POST /auth-setup with no
+     * X-Apple-* headers (legacy header suppression), the static
+     * key body, and an 8 s read cap (documented old-firmware
+     * replies take 1-2 s; the 3 s v1 cap may simply be short for
+     * a waking MFi chip). A hang/error/non-200 closes the socket
+     * and throws [LegacyAuthSetupFailed] so the caller advances
+     * to attempt 3 on a fresh socket — never continue desynced
+     * on this one. Proof line logs the response body size from
+     * Content-Length (~1076 B = a real MFi answer).
+     */
+    private fun legacyAuthSetupAfterOptions() {
+        val sock = rtsp ?: throw LegacyAuthSetupFailed(
+            "legacy v2 attempt 2 auth-setup: not connected",
+        )
+        val prevTimeout = try { sock.soTimeout } catch (_: Exception) { 12_000 }
+        try {
+            sock.soTimeout = LEGACY_V2_AUTH_SETUP_TIMEOUT_MS
+            val resp = authSetupExchange(staticKey = true)
+            val bodyBytes = resp.headers["content-length"]?.toIntOrNull() ?: 0
+            LogBus.log(
+                "[raop] legacy v2 attempt 2: auth-setup -> " +
+                    "${resp.status} (body ${bodyBytes}B)",
+            )
+            if (resp.status != 200) {
+                throw LegacyAuthSetupFailed(
+                    "legacy v2 attempt 2 auth-setup answered ${resp.status}",
+                )
+            }
+        } catch (e: LegacyAuthSetupFailed) {
+            try { sock.close() } catch (_: Exception) {}
+            throw e
+        } catch (e: Exception) {
+            try { sock.close() } catch (_: Exception) {}
+            throw LegacyAuthSetupFailed(
+                "legacy v2 attempt 2 auth-setup failed: " +
+                    "${e.message ?: e.javaClass.simpleName}",
+            )
+        } finally {
+            try { sock.soTimeout = prevTimeout } catch (_: Exception) {}
+        }
     }
 
     /**
@@ -709,11 +816,53 @@ class RaopConnection(
 
         var resp: RtspResponse
         if (legacyMfiSession) {
-            // Gated legacy session (1.3.18, issue #14 round 2):
-            // auth-setup first in iTunes form, then ANNOUNCE with a
-            // random Apple-Challenge (not the static OPTIONS one)
-            // and swapped o=/c= SDP. No OPTIONS at all.
-            legacyAuthSetupFirst()
+            // Gated legacy session. ANNOUNCE always carries a random
+            // Apple-Challenge and the swapped o=/c= SDP; what differs
+            // per attempt is only what runs before it (1.3.20,
+            // issue #14 round 3 — see LegacyAttempt):
+            //  v1: auth-setup first in iTunes form, no OPTIONS
+            //      (exact 1.3.18/1.3.19 bytes, toggle OFF);
+            //  v2 attempt 1/3: OPTIONS (static challenge), no
+            //      auth-setup at all — audio-early RECORD finally
+            //      executes (attempt 3 differs only by RSA SDP);
+            //  v2 attempt 2: OPTIONS, then static-key auth-setup
+            //      with an 8 s cap, then ANNOUNCE.
+            when (legacyAttempt) {
+                LegacyAttempt.V1_AUTH_FIRST -> legacyAuthSetupFirst()
+                LegacyAttempt.V2_NO_AUTH, LegacyAttempt.V2_RSA -> {
+                    LogBus.log(
+                        "[raop] legacy v2 attempt " +
+                            "${if (legacyAttempt == LegacyAttempt.V2_RSA) 3 else 1}/3: " +
+                            "legacy shape, no auth-setup" +
+                            if (legacyAttempt == LegacyAttempt.V2_RSA) {
+                                " (RSA rsaaeskey)"
+                            } else {
+                                " (clear)"
+                            },
+                    )
+                    resp = rtspExchange(
+                        "OPTIONS", "*",
+                        mapOf("Apple-Challenge" to APPLE_CHALLENGE),
+                    )
+                    check(resp.status == 200) {
+                        "OPTIONS failed: ${resp.status}"
+                    }
+                }
+                LegacyAttempt.V2_OPTIONS_AUTH -> {
+                    LogBus.log(
+                        "[raop] legacy v2 attempt 2/3: OPTIONS -> " +
+                            "auth-setup (static key, 8s cap) -> legacy shape",
+                    )
+                    resp = rtspExchange(
+                        "OPTIONS", "*",
+                        mapOf("Apple-Challenge" to APPLE_CHALLENGE),
+                    )
+                    check(resp.status == 200) {
+                        "OPTIONS failed: ${resp.status}"
+                    }
+                    legacyAuthSetupAfterOptions()
+                }
+            }
             resp = rtspExchange(
                 "ANNOUNCE", sessionUri(),
                 mapOf("Apple-Challenge" to randomAppleChallenge()),
@@ -841,6 +990,7 @@ class RaopConnection(
         val sock = rtsp ?: throw IOException("RTSP not connected")
         val recordRtpTime = rtpTime
         val sentNtp = ntpNow()
+        val recordSentNs = System.nanoTime()
         val latch = CountDownLatch(1)
         val ackStatus = java.util.concurrent.atomic.AtomicInteger(-1)
         val ackFailure = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
@@ -858,6 +1008,18 @@ class RaopConnection(
                 )
                 val resp = readResponse()
                 logRtspResponse("RECORD", resp)
+                // Proof line (1.3.20, issue #14 round 3): an ack
+                // that lands after the audio-early wait expired
+                // proves the receiver was deferring RECORD until
+                // audio arrived.
+                if (System.nanoTime() - recordSentNs >
+                    LEGACY_RECORD_ACK_WAIT_MS * 1_000_000L
+                ) {
+                    LogBus.log(
+                        "[raop] late RTSP \u2190 RECORD " +
+                            "status=${resp.status} after audio started",
+                    )
+                }
                 ackStatus.set(resp.status)
             } catch (e: Exception) {
                 ackFailure.set(e)
@@ -1609,6 +1771,31 @@ class RaopConnection(
 
         /** Legacy auth-setup-first read cap (1.3.18, issue #14). */
         const val LEGACY_AUTH_SETUP_TIMEOUT_MS = 3000
+
+        /**
+         * Legacy v2 attempt 2 auth-setup read cap (1.3.20, issue
+         * #14 round 3): 8 s — documented old-firmware MFi replies
+         * take 1-2 s (PipeWire issue 2673, AirTunes/103.2), so the
+         * 3 s v1 cap may be short for a waking MFi chip; bounded
+         * well under the 12 s RTSP default so the ladder stays
+         * finite.
+         */
+        const val LEGACY_V2_AUTH_SETUP_TIMEOUT_MS = 8000
+
+        /**
+         * Static Curve25519 public key for the v2 attempt 2
+         * /auth-setup body (1.3.20, issue #14 round 3): the exact
+         * pyatv/OwnTone key (owntone-server raop.c), sent as
+         * 0x01 + these 32 bytes. Never verified by open senders;
+         * matching the documented form is the point of the trial.
+         */
+        internal val STATIC_AUTH_SETUP_PUBLIC_KEY = byteArrayOf(
+            0x59, 0x02, 0xED.toByte(), 0xE9.toByte(), 0x0D, 0x4E,
+            0xF2.toByte(), 0xBD.toByte(), 0x4C, 0xB6.toByte(), 0x8A.toByte(),
+            0x63, 0x30, 0x03, 0x82.toByte(), 0x07, 0xA9.toByte(), 0x4D,
+            0xBD.toByte(), 0x50, 0xD8.toByte(), 0xAA.toByte(), 0x46, 0x5B,
+            0x5D, 0x8C.toByte(), 0x01, 0x2A, 0x0C, 0x7E, 0x1D, 0x4E,
+        )
 
         /**
          * Legacy RECORD ack wait before audio+sync start anyway

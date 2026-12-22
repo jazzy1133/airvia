@@ -13,8 +13,8 @@ android {
         applicationId = "com.opus.airvia"
         minSdk = 29
         targetSdk = 34
-        versionCode = 30
-        versionName = "1.3.19"
+        versionCode = 31
+        versionName = "1.3.20"
     }
 
     // Release signing: the shipped APKs use one long-lived keystore (a different

@@ -91,6 +91,8 @@ fun SettingsScreen(
     onPtpWatchdog: (Boolean) -> Unit = {},
     volumeReRank: Boolean = true,
     onVolumeReRank: (Boolean) -> Unit = {},
+    legacyAvrV2: Boolean = true,
+    onLegacyAvrV2: (Boolean) -> Unit = {},
     followAddressChanges: Boolean = true,
     onFollowAddressChanges: (Boolean) -> Unit = {},
 ) {
@@ -356,6 +358,18 @@ fun SettingsScreen(
                             onCheckedChange = onFollowAddressChanges,
                             title = "Follow speaker address changes",
                             description = "If a speaker's network address changes (router reassigns it), reconnect and the speaker list follow it to the new address instead of dialing the old one.",
+                        )
+                    }
+                }
+
+                item { SettingsSectionLabel("Old AirPlay receivers") }
+                item {
+                    SettingsCard {
+                        SwitchRow(
+                            checked = legacyAvrV2,
+                            onCheckedChange = onLegacyAvrV2,
+                            title = "Legacy AVR session v2",
+                            description = "For old Denon/Pioneer-class AirPlay 1 receivers that never answer RECORD: try the legacy session without auth-setup first (audio starts even if RECORD stays silent), then with auth-setup, then encrypted. Only the exact old-receiver signature is affected. Off restores the previous session exactly.",
                         )
                     }
                 }

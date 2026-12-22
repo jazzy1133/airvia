@@ -101,6 +101,8 @@ class MainActivity : ComponentActivity() {
     private var ptpWatchdog by mutableStateOf(true)
     // Volume-session re-rank (1.3.15, issue #11) — Tune-tab switch.
     private var volumeReRank by mutableStateOf(true)
+    // Legacy AVR session v2 (1.3.20, issue #14) — Tune-tab switch.
+    private var legacyAvrV2 by mutableStateOf(true)
     // Follow speaker address changes (1.3.18, issue #11) — Tune-tab
     // switch over the live re-resolve swap + moved-device eviction.
     private var followAddressChanges by mutableStateOf(true)
@@ -249,6 +251,7 @@ class MainActivity : ComponentActivity() {
         castFixMainHopTimeout = Prefs.castFixMainHopTimeout(this)
         ptpWatchdog = Prefs.ptpWatchdog(this)
         volumeReRank = Prefs.volumeReRank(this)
+        legacyAvrV2 = Prefs.legacyAvrV2(this)
         followAddressChanges = Prefs.followAddressChanges(this)
         // 1.3.13: fix the PTP clock identity from the stable sender
         // identity now, so the doctor path (which runs without the
@@ -875,6 +878,11 @@ class MainActivity : ComponentActivity() {
                         onVolumeReRank = { enabled ->
                             volumeReRank = enabled
                             Prefs.saveVolumeReRank(this@MainActivity, enabled)
+                        },
+                        legacyAvrV2 = legacyAvrV2,
+                        onLegacyAvrV2 = { enabled ->
+                            legacyAvrV2 = enabled
+                            Prefs.saveLegacyAvrV2(this@MainActivity, enabled)
                         },
                         followAddressChanges = followAddressChanges,
                         onFollowAddressChanges = { enabled ->
