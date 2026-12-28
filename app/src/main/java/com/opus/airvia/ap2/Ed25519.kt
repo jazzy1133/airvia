@@ -12,8 +12,7 @@ import java.security.MessageDigest
  * twisted-Edwards coordinates (a = -1) so scalar multiplication needs no
  * field inversions; encoding/decoding follows RFC 8032 §5.1.
  *
- * Pure JVM — verified against the RFC 8032 §7.1 known-answer tests and
- * Python `cryptography` in tests/test_pairing.kt.
+ * Pure JVM.
  */
 object Ed25519 {
     private val P: BigInteger = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
