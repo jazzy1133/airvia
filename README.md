@@ -73,7 +73,7 @@ Android Studio opens).
 ```sh
 ./build-gradle.sh         # finds JDK/SDK, builds app/build/outputs/apk/release/
 ./gradlew assembleDebug   # or use Gradle directly / open the folder in Android Studio
-./gradlew testDebugUnitTest   # JVM self-tests (app/src/test/kotlin/selftests/)
+./gradlew testDebugUnitTest   # JVM self-tests (app/src/test/kotlin/)
 ```
 
 If the SDK isn't auto-detected, export `ANDROID_HOME` or create
