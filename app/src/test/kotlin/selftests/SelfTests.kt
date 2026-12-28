@@ -16,4 +16,5 @@ class SelfTests {
     @Test fun resampler() = selftests.resampler.main()
     @Test fun speakerWire() = selftests.speakerwire.main()
     @Test fun ap2() = selftests.ap2.main()
+    @Test fun pausePolicy() = selftests.pausepolicy.main()
 }

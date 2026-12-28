@@ -91,7 +91,6 @@ kotlin-compiler-embeddable 2.1.0, dependencies resolved by
 ```sh
 python3 scripts/download_deps.py   # resolve dependencies (first run)
 bash scripts/manual_build.sh       # -> build-manual/apk/airvia.apk
-bash tests-harness/run_all.sh   # JVM self-test suites in tests/
 ```
 
 ## How it works
