@@ -379,6 +379,17 @@ object Prefs {
         prefs(ctx).edit().putBoolean("auto_reconnect", enabled).apply()
     }
 
+    // --- Developer mode (user/dev UI split) -----------------------------------
+
+    /** Developer mode shows IPs, protocol detail, Connect-by-IP, Speaker
+     *  Doctor and the log. Default off: the simple user UI. */
+    fun devMode(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("dev_mode", false)
+
+    fun saveDevMode(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("dev_mode", on).apply()
+    }
+
     // --- Cast fix toggles (1.3.9, issue #9) -----------------------------------
     // One kill switch per fix (see cast/CastSessionLogic.Toggles); all
     // ON by default, exposed in the Tune tab so a failing build can be

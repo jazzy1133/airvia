@@ -1,8 +1,10 @@
 #!/bin/bash
-# Airvia build entry point.
-# 1. Resolve + download the Compose dependency graph (first run only).
-# 2. Run the manual Compose build (aapt2 -> kotlinc + Compose plugin ->
-#    R generation -> d8 -> sign) and copy the APK to ../your_files.
+# Airvia build entry point. Works on any macOS / Linux machine:
+#   ./build.sh                 build build-manual/apk/airvia.apk
+#   OUT=~/Desktop/a.apk ./build.sh   also copy the APK there
+# Tool locations are auto-detected (see scripts/env.sh for overrides).
+#  1. Resolve + download the Compose dependency graph (first run only).
+#  2. Manual Compose build (aapt2 -> kotlinc -> R -> d8 -> zipalign -> sign).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -13,7 +15,12 @@ fi
 
 bash scripts/manual_build.sh
 
-cp build-manual/apk/airvia.apk ~/workspace/your_files/Airvia-1.3.2-full-test.apk
+APK=build-manual/apk/airvia.apk
+if [ -n "${OUT:-}" ]; then
+  mkdir -p "$(dirname "$OUT")"
+  cp "$APK" "$OUT"
+  APK="$OUT"
+fi
 echo "=== Airvia APK ready ==="
-ls -lh ~/workspace/your_files/Airvia-1.3.2-full-test.apk
-sha256sum ~/workspace/your_files/Airvia-1.3.2-full-test.apk
+ls -lh "$APK"
+if command -v sha256sum >/dev/null 2>&1; then sha256sum "$APK"; else shasum -a 256 "$APK"; fi

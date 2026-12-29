@@ -5,7 +5,7 @@ Download all Maven dependencies (full transitive closure) for the Jazzy app.
 - Resolves POMs transitively (compile+runtime scopes, skips test/provided/optional).
 - Handles parent POMs, properties, dependencyManagement, BOM imports, version ranges.
 - Downloads AAR for Android library groups, JAR otherwise.
-- Saves to ~/workspace/airvia/libs/<group>/<artifact>/<version>/<artifact>-<version>.<ext>
+- Saves to <repo>/libs/<group>/<artifact>/<version>/<artifact>-<version>.<ext>
 - Idempotent: skips files that already exist.
 
 Usage: python3 download_deps.py
@@ -18,8 +18,9 @@ import subprocess
 import xml.etree.ElementTree as ET
 from collections import deque
 
-LIBS_DIR = os.path.expanduser("~/workspace/airvia/libs")
-CACHE_DIR = os.path.expanduser("~/workspace/airvia/scripts/.pomcache")
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIBS_DIR = os.path.join(_ROOT, "libs")
+CACHE_DIR = os.path.join(_ROOT, "scripts", ".pomcache")
 GOOGLE = "https://dl.google.com/dl/android/maven2"
 CENTRAL = "https://repo1.maven.org/maven2"
 REPOS = [GOOGLE, CENTRAL]
