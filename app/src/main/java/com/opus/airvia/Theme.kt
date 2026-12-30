@@ -7,7 +7,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -46,9 +48,15 @@ private val DarkScheme = darkColorScheme(
     surface = Color(0xFF11161C),
     onSurface = Color(0xFFE6EDF3),
     surfaceVariant = Color(0xFF1B232C),
+    surfaceContainerLow = Color(0xFF151B22),
+    surfaceContainer = Color(0xFF1A2129),
+    surfaceContainerHigh = Color(0xFF1F2831),
+    surfaceContainerHighest = Color(0xFF26313B),
     onSurfaceVariant = Color(0xFF9FB0BE),
     error = Color(0xFFFF8A80),
     onError = Color(0xFF3D0500),
+    errorContainer = Color(0xFF5B1D1D),
+    onErrorContainer = Color(0xFFFFDAD4),
 )
 
 private val LightScheme = lightColorScheme(
@@ -57,9 +65,18 @@ private val LightScheme = lightColorScheme(
     primaryContainer = Color(0xFFCCFBF1),
     onPrimaryContainer = Color(0xFF134E4A),
     secondary = Color(0xFF2563EB),
+    onSecondary = Color(0xFFFFFFFF),
+    error = Color(0xFFB3261E),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B),
     background = Color(0xFFF7FAFC),
     surface = Color(0xFFFFFFFF),
     surfaceVariant = Color(0xFFE8EEF3),
+    surfaceContainerLow = Color(0xFFF1F5F8),
+    surfaceContainer = Color(0xFFEBF0F4),
+    surfaceContainerHigh = Color(0xFFE5EBF0),
+    surfaceContainerHighest = Color(0xFFDFE6EC),
     onSurfaceVariant = Color(0xFF52606D),
 )
 
@@ -78,12 +95,47 @@ private val GlassScheme = darkColorScheme(
     surface = Color(0xB31B1B3D),
     onSurface = Color(0xFFF2F4FF),
     surfaceVariant = Color(0x80222248),
+    surfaceContainerLow = Color(0x80202044),
+    surfaceContainer = Color(0x80222248),
+    surfaceContainerHigh = Color(0x8C26264F),
+    surfaceContainerHighest = Color(0x992B2B58),
     onSurfaceVariant = Color(0xFFB9C2E8),
     error = Color(0xFFFF8A80),
     onError = Color(0xFF3D0500),
     errorContainer = Color(0xB35B1D1D),
     onErrorContainer = Color(0xFFFFDAD4),
 )
+
+/** Semantic status colors Material3 has no slot for (green / amber). */
+@androidx.compose.runtime.Immutable
+data class StatusColors(
+    val success: Color,
+    val onSuccess: Color,
+    val successContainer: Color,
+    val onSuccessContainer: Color,
+    val warning: Color,
+    val onWarning: Color,
+    val warningContainer: Color,
+    val onWarningContainer: Color,
+)
+
+private val LightStatusColors = StatusColors(
+    success = Color(0xFF15803D), onSuccess = Color(0xFFFFFFFF),
+    successContainer = Color(0xFFDCFCE7), onSuccessContainer = Color(0xFF14532D),
+    warning = Color(0xFFB45309), onWarning = Color(0xFFFFFFFF),
+    warningContainer = Color(0xFFFEF3C7), onWarningContainer = Color(0xFF78350F),
+)
+
+private val DarkStatusColors = StatusColors(
+    success = Color(0xFF4ADE80), onSuccess = Color(0xFF052E16),
+    successContainer = Color(0xFF143523), onSuccessContainer = Color(0xFFBBF7D0),
+    warning = Color(0xFFFBBF24), onWarning = Color(0xFF3B2A00),
+    warningContainer = Color(0xFF3A2E10), onWarningContainer = Color(0xFFFDE68A),
+)
+
+val LocalStatusColors = androidx.compose.runtime.staticCompositionLocalOf {
+    LightStatusColors
+}
 
 @Composable
 fun AirviaTheme(
@@ -114,7 +166,34 @@ fun AirviaTheme(
             else -> LightScheme
         }
     }
-    MaterialTheme(colorScheme = scheme, content = content)
+    val dark = when (mode) {
+        ThemeMode.GLASS, ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> systemDark
+    }
+    // System bar icons follow the app theme (not the OS theme), since the
+    // user can pick Light/Dark/Glass independently of the system.
+    val view = androidx.compose.ui.platform.LocalView.current
+    if (!view.isInEditMode) {
+        androidx.compose.runtime.SideEffect {
+            val window = (context as? android.app.Activity)?.window ?: return@SideEffect
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalStatusColors provides if (dark) DarkStatusColors else LightStatusColors,
+    ) {
+        MaterialTheme(
+            colorScheme = scheme,
+            shapes = Shapes(
+                large = RoundedCornerShape(20.dp),
+                extraLarge = RoundedCornerShape(24.dp),
+            ),
+            content = content,
+        )
+    }
 }
 
 /**

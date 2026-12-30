@@ -270,7 +270,7 @@ class VolumeKeyService : AccessibilityService() {
          * guards it with OPEN_ACCESSIBILITY_DETAILS_SETTINGS, a
          * system-only permission (confirmed on HyperOS 3 / Android 16).
          * The AOSP extra below scrolls to and highlights our entry where
-         * supported; the Tune card shows the path.
+         * supported; the Settings card shows the path.
          */
         fun openAccessibilitySettings(ctx: Context) {
             val me = ComponentName(ctx, VolumeKeyService::class.java).flattenToString()
