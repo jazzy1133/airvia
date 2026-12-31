@@ -149,6 +149,10 @@ class MainActivity : ComponentActivity() {
     private var eqPreamp by mutableStateOf(0.0)
     private var nowPlaying by mutableStateOf<NowPlayingInfo?>(null)
     private var metaAccessGranted by mutableStateOf(false)
+    private var notificationsEnabled by mutableStateOf(true)
+    private var permissionPromptDone by mutableStateOf(true)
+    /** Android's own notification popup is up; our dialog waits for it. */
+    private var awaitingNotifPopup by mutableStateOf(false)
     private var keyServiceEnabled by mutableStateOf(false)
     private var keyServiceStuck by mutableStateOf(false)
     private var batteryExempt by mutableStateOf(true)
@@ -269,6 +273,7 @@ class MainActivity : ComponentActivity() {
         }
         handleAutoCastIntent(intent)
         showSplash = !splashShownThisProcess
+        permissionPromptDone = Prefs.permissionPromptDone(this)
         CastEngine.addListener(engineListener)
         discovery = SpeakerDiscovery(
             this,
@@ -282,6 +287,7 @@ class MainActivity : ComponentActivity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
+            awaitingNotifPopup = true
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
         loadInstalledApps()
@@ -320,7 +326,8 @@ class MainActivity : ComponentActivity() {
                 PinPromptDialog()
                 SpeakerOptionsDialog()
                 DoctorDialog()
-                UpdateDialog()
+                // One dialog at a time: the update offer waits its turn.
+                if (!PermissionPrompt()) UpdateDialog()
             }
         }
     }
@@ -449,6 +456,66 @@ class MainActivity : ComponentActivity() {
         keyRoutedAt = Prefs.keyRoutedAt(this)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIF) {
+            notificationsEnabled = areNotificationsEnabled()
+            awaitingNotifPopup = false
+        }
+    }
+
+    private fun areNotificationsEnabled(): Boolean =
+        getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
+
+    /**
+     * First launch only: say which permissions are off and offer the way to
+     * the Settings tab. Returns true while the dialog is showing.
+     */
+    @Composable
+    private fun PermissionPrompt(): Boolean {
+        if (permissionPromptDone || showSplash || awaitingNotifPopup) return false
+        val missing = missingPermissions(
+            volumeState(keyServiceEnabled, keyServiceStuck),
+            background = batteryExempt,
+            notifications = notificationsEnabled,
+            access = metaAccessGranted,
+        )
+        val done = {
+            permissionPromptDone = true
+            Prefs.savePermissionPromptDone(this)
+        }
+        if (missing.isEmpty()) {
+            LaunchedEffect(Unit) { done() }
+            return false
+        }
+        AlertDialog(
+            onDismissRequest = done,
+            title = { Text(SettingsText.settings_prompt_title) },
+            text = {
+                Text(
+                    SettingsText.settings_prompt_text + "\n" +
+                        missing.joinToString("") { "\n•  $it" },
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    done()
+                    tab = 2
+                    showLogs = false
+                    showApps = false
+                }) { Text(SettingsText.settings_prompt_open) }
+            },
+            dismissButton = {
+                TextButton(onClick = done) { Text(SettingsText.settings_prompt_later) }
+            },
+        )
+        return true
+    }
+
     @Composable
     private fun UpdateDialog() {
         val offer = updateOffer ?: return
@@ -490,6 +557,7 @@ class MainActivity : ComponentActivity() {
         beginScanWindow()
         lastSpeaker = Prefs.lastSpeaker(this)
         metaAccessGranted = NowPlaying.accessGranted(this)
+        notificationsEnabled = areNotificationsEnabled()
         refreshKeyState()
         discovery?.start()
         mainHandler.removeCallbacks(zeroResultsRecheck)
@@ -831,6 +899,16 @@ class MainActivity : ComponentActivity() {
                             showLogs = true
                         },
                         metaAccessGranted = metaAccessGranted,
+                        notificationsEnabled = notificationsEnabled,
+                        onManageNotifications = {
+                            try {
+                                startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                                )
+                            } catch (_: Exception) {
+                            }
+                        },
                         keyServiceEnabled = keyServiceEnabled,
                         keyServiceStuck = keyServiceStuck,
                         batteryExempt = batteryExempt,

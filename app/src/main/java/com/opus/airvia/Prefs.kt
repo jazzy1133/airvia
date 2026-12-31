@@ -419,6 +419,14 @@ object Prefs {
         prefs(ctx).edit().putBoolean("dev_mode", on).apply()
     }
 
+    /** The one-time "some permissions are off" dialog has had its turn. */
+    fun permissionPromptDone(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("permission_prompt_done", false)
+
+    fun savePermissionPromptDone(ctx: Context) {
+        prefs(ctx).edit().putBoolean("permission_prompt_done", true).apply()
+    }
+
     // --- Cast fix toggles (1.3.9, issue #9) -----------------------------------
     // One kill switch per fix (see cast/CastSessionLogic.Toggles); all
     // ON by default, exposed in the Tune tab so a failing build can be

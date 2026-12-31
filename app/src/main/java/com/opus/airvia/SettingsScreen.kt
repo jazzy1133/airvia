@@ -61,6 +61,8 @@ fun SettingsScreen(
     onOpenLogs: () -> Unit,
     metaAccessGranted: Boolean,
     onGrantMetaAccess: () -> Unit,
+    notificationsEnabled: Boolean = true,
+    onManageNotifications: () -> Unit = {},
     keyServiceEnabled: Boolean = false,
     keyServiceStuck: Boolean = false,
     batteryExempt: Boolean = true,
@@ -152,6 +154,18 @@ fun SettingsScreen(
                         onAllow = onBatteryExempt,
                         onManage = onBatteryRevoke,
                     )
+                    // Android asks for this one itself, so the row only
+                    // shows while it is missing.
+                    if (!notificationsEnabled) {
+                        PermissionRow(
+                            state = PermissionState.OFF,
+                            title = SettingsText.settings_post_title,
+                            reason = SettingsText.settings_post_reason,
+                            howTo = SettingsText.settings_post_how,
+                            onAllow = onManageNotifications,
+                            onManage = onManageNotifications,
+                        )
+                    }
                     PermissionRow(
                         state = notifications,
                         title = SettingsText.settings_notif_title,
