@@ -15,7 +15,7 @@ internal object SettingsText {
     const val settings_notif_title = "Notification access"
     const val settings_notif_summary_on = "Enabled. Shows track info on your speakers and keeps the volume buttons working."
     const val settings_notif_summary_off = "Show track info on your speakers and keep the volume buttons working."
-    const val settings_notif_footer = "Casting works without it. Use \"Take volume control\" in the cast notification or speaker picker to get the volume buttons back."
+    const val settings_notif_footer = "Casting works without it. Use \"Take volume\" in the cast notification to get the volume buttons back."
     const val settings_notif_allow = "Allow"
     const val settings_notif_manage = "Manage"
     const val settings_section_volume = "Volume control"

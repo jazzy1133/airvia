@@ -17,7 +17,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
-import android.view.View
 
 /**
  * Foreground service that owns the cast pipeline: the MediaProjection

@@ -44,24 +44,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Speaker picker sheet. Opened by a
-             LONG-PRESS on the Quick Settings tile: the system
-             launches the activity holding QS_TILE_PREFERENCES
-             (TileService API). exported=true is required for the
-             system surface; the BIND_QUICK_SETTINGS_TILE permission
-             (signature|privileged, held by SystemUI) keeps third-party
-             apps from opening it directly. -->
-        <activity
-            android:name=".PickerActivity"
-            android:exported="true"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTop"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
-            </intent-filter>
-        </activity>
         <receiver
             android:name=".AutomationReceiver"
             android:exported="true">

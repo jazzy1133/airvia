@@ -14,7 +14,7 @@ package com.opus.airvia
  * - Mute when already muted: a no-op — the ORIGINAL pre-mute level
  *   is kept, never overwritten by the 0 the speaker is sitting at.
  * - Unmute: restore the stored pre-mute level, clear muted.
- * - Any explicit volume set while muted (slider, notification -/+,
+ * - Any explicit volume set while muted (slider or
  *   hardware keys): unmute to the requested value. This is the
  *   standard expectation — dragging a slider on a muted speaker
  *   unmutes it to the dragged level.
