@@ -9,8 +9,7 @@ import java.security.SecureRandom
  * come from this shared secret); pair-setup's identity exchange derives
  * from the SRP key instead and does not use it.
  *
- * Pure JVM — verified against the RFC 7748 §5.2/§6.1 known-answer tests
- * in tests/test_pairing.kt.
+ * Pure JVM.
  */
 object X25519 {
     private val P: BigInteger = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))

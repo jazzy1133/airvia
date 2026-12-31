@@ -1,7 +1,7 @@
 #!/bin/bash
 # Airvia Gradle build entry point (build.sh is the manual release-gate build): a thin wrapper around Gradle that finds a JDK 17+
 # and the Android SDK for you.
-#   ./build-gradle.sh                build app/build/outputs/apk/release/app-release.apk
+#   ./build-gradle.sh                run unit tests, then build app/build/outputs/apk/release/app-release.apk
 #   OUT=~/Desktop/a.apk ./build-gradle.sh   also copy the APK there
 # Release signing: export AIRVIA_KEYSTORE, AIRVIA_KEYSTORE_PASSWORD, AIRVIA_KEY_ALIAS
 # (and optionally AIRVIA_KEY_PASSWORD); without them the APK is unsigned.
@@ -29,7 +29,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ] && [ ! -f local.
   [ -n "${ANDROID_HOME:-}" ] || { echo "ERROR: Android SDK not found. Export ANDROID_HOME (needs platforms;android-34, build-tools;34.0.0)." >&2; exit 1; }
 fi
 
-./gradlew --console=plain assembleRelease
+./gradlew --console=plain testDebugUnitTest assembleRelease
 
 APK=app/build/outputs/apk/release/app-release.apk
 [ -f "$APK" ] || APK=app/build/outputs/apk/release/app-release-unsigned.apk

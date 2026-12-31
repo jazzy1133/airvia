@@ -81,7 +81,7 @@ Android Studio opens).
 ```sh
 ./build-gradle.sh         # finds JDK/SDK, builds app/build/outputs/apk/release/
 ./gradlew assembleDebug   # or use Gradle directly / open the folder in Android Studio
-./gradlew testDebugUnitTest   # JUnit port of the self-tests (app/src/test/kotlin/selftests/)
+./gradlew testDebugUnitTest   # JVM self-tests (app/src/test/kotlin/)
 ```
 
 If the SDK isn't auto-detected, export `ANDROID_HOME` or create
@@ -99,7 +99,6 @@ kotlin-compiler-embeddable 2.1.0, dependencies resolved by
 ```sh
 python3 scripts/download_deps.py   # resolve dependencies (first run)
 bash scripts/manual_build.sh       # -> build-manual/apk/airvia.apk
-bash tests-harness/run_all.sh   # JVM self-test suites in tests/
 ```
 
 ## How it works
