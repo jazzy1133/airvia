@@ -62,9 +62,8 @@ object VolumeKeys {
         // probe degrades to "no signal" if the platform ever throws.
         registerAudioProbe(app)
         // Called on the main thread from CastService.setupPipeline:
-        // create synchronously so the session token is available for
-        // the notification's MediaStyle immediately (1.3.14). Off-main
-        // callers still defer to the main thread as before.
+        // create synchronously so the session exists as soon as init
+        // returns. Off-main callers defer to the main thread.
         if (Looper.myLooper() == Looper.getMainLooper()) {
             createSession(app)
         } else {
@@ -73,14 +72,6 @@ object VolumeKeys {
                 createSession(app)
             }
         }
-    }
-
-    /** The session token for the cast notification's MediaStyle
-     *  (1.3.14). Null until [init] has created the session. */
-    fun sessionToken(): MediaSession.Token? = try {
-        session?.sessionToken
-    } catch (_: Exception) {
-        null
     }
 
     /** Build the volume session + provider. Main thread only. */
@@ -333,8 +324,7 @@ object VolumeKeys {
      * thread, same session and token. The PLAYING re-entry from PAUSED
      * is a state transition, so AOSP moves the session to the top of
      * the stack — the one thing re-publishing PLAYING cannot do. No
-     * session recreation (unlike retake, so the notification's
-     * MediaStyle token stays valid and no rebuild is needed), no
+     * session recreation (unlike retake), no
      * delay between the two publishes, and publishing a state never
      * invokes the session callback, so the cast cannot stop.
      */

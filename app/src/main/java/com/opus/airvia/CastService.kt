@@ -430,27 +430,13 @@ class CastService : Service() {
         // gives apps no long-press callback on their own notification,
         // so the expanded view + the Speakers action (picker sheet)
         // are the faithful mechanisms — see research report §3.
-        // 1.3.14 (research Option 1): publish the remote-volume
-        // session on the notification so the system treats it as the
-        // currently-playing remote session and routes the hardware
-        // volume keys to it. MediaStyle and DecoratedCustomViewStyle
-        // share one style slot, so when the token is present the
-        // per-speaker custom big view is shown undecorated — the rows
-        // and the Stop/Speakers/"Take volume" actions are unchanged.
-        // Before the session exists (the first "Connecting…" build)
-        // the previous decorated form is kept.
+        // Deliberately not linked to the volume MediaSession: a
+        // MediaStyle notification is drawn by the system as a media
+        // player card, which drops these actions and speaker rows (and
+        // HyperOS hid it behind the playing app's card). The session
+        // stays active on its own for the hardware volume keys.
         val big = buildSpeakersView()
-        val sessionToken = VolumeKeys.sessionToken()
-        if (sessionToken != null) {
-            builder.setStyle(
-                Notification.MediaStyle()
-                    .setMediaSession(sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2),
-            )
-            if (big != null) {
-                builder.setCustomBigContentView(big)
-            }
-        } else if (big != null) {
+        if (big != null) {
             builder.setCustomBigContentView(big)
             builder.setStyle(Notification.DecoratedCustomViewStyle())
         }
