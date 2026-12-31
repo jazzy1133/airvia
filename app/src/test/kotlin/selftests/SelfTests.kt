@@ -17,4 +17,5 @@ class SelfTests {
     @Test fun speakerWire() = selftests.speakerwire.main()
     @Test fun keyFallback() = selftests.keyfallback.main()
     @Test fun ap2() = selftests.ap2.main()
+    @Test fun notificationText() = selftests.notificationtext.main()
 }

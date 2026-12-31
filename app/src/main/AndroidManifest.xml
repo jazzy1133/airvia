@@ -44,15 +44,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Speaker picker sheet. Opened by the notification's
-             Speakers action (our own PendingIntent) and by a
+        <!-- Speaker picker sheet. Opened by a
              LONG-PRESS on the Quick Settings tile: the system
              launches the activity holding QS_TILE_PREFERENCES
              (TileService API). exported=true is required for the
              system surface; the BIND_QUICK_SETTINGS_TILE permission
              (signature|privileged, held by SystemUI) keeps third-party
-             apps from opening it directly — same-UID callers (the
-             notification/service) pass the component check. -->
+             apps from opening it directly. -->
         <activity
             android:name=".PickerActivity"
             android:exported="true"
