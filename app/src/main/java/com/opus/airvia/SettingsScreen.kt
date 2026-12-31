@@ -17,6 +17,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,9 +50,8 @@ import androidx.compose.ui.unit.dp
 
 /**
  * The Settings tab, laid out as Material 3 settings lists: a small section
- * label above a card of [ListItem] rows. Order: now-playing access, volume
- * control, capture picker, appearance, playback, updates, and Developer mode last (it also
- * unlocks the Logs page and the developer-only settings).
+ * label above a card of [ListItem] rows. Order: permissions, capture picker, appearance,
+ * playback, updates, and Developer mode last (it also unlocks the Logs page and the developer-only settings).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,64 +116,23 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
         ) {
-            // --- Now playing ------------------------------------------
+            // --- Permissions ------------------------------------------
             item { SettingsSectionLabel(SettingsText.settings_section_permissions) }
             item {
+                val notifications = if (metaAccessGranted) PermissionState.ON else PermissionState.OFF
+                val volume = volumeState(keyServiceEnabled, keyServiceStuck)
                 SettingsCard {
-                    ListItem(
-                        modifier = Modifier.clickable(onClick = onGrantMetaAccess),
-                        colors = rowColors(),
-                        headlineContent = {
-                            Text(SettingsText.settings_notif_title)
+                    PermissionRow(
+                        state = volume,
+                        title = SettingsText.settings_keys_title,
+                        reason = SettingsText.settings_keys_reason,
+                        howTo = if (volume == PermissionState.STOPPED) {
+                            SettingsText.settings_keys_how_stopped
+                        } else {
+                            SettingsText.settings_keys_how
                         },
-                        supportingContent = {
-                            Text(
-                                if (metaAccessGranted) SettingsText.settings_notif_summary_on else SettingsText.settings_notif_summary_off,
-                            )
-                        },
-                        trailingContent = {
-                            // Android only lets the user revoke this in system
-                            // settings, so "Manage" opens that page.
-                            if (metaAccessGranted) {
-                                TextButton(onClick = onGrantMetaAccess) {
-                                    Text(SettingsText.settings_notif_manage)
-                                }
-                            } else {
-                                FilledTonalButton(onClick = onGrantMetaAccess) {
-                                    Text(SettingsText.settings_notif_allow)
-                                }
-                            }
-                        },
-                    )
-                }
-            }
-            item { SectionFooter(SettingsText.settings_notif_footer) }
-
-            // --- Volume control: opt-in volume-key fallback -----------
-            item { SettingsSectionLabel(SettingsText.settings_section_volume) }
-            item {
-                SettingsCard {
-                    ListItem(
-                        colors = rowColors(),
-                        headlineContent = {
-                            Text(
-                                when {
-                                    keyServiceEnabled -> SettingsText.settings_keys_enabled
-                                    keyServiceStuck -> SettingsText.settings_keys_stuck
-                                    else -> SettingsText.settings_keys_disabled
-                                },
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                if (keyServiceStuck) SettingsText.settings_keys_summary_stuck else SettingsText.settings_keys_summary,
-                            )
-                        },
-                        trailingContent = {
-                            FilledTonalButton(onClick = onOpenKeyService) {
-                                Text(SettingsText.settings_keys_open)
-                            }
-                        },
+                        onAllow = onOpenKeyService,
+                        onManage = onOpenKeyService,
                     )
                     // Hidden for now: forgets what Airvia detected about
                     // this phone (keyLeakAt / keyRoutedAt).
@@ -184,29 +144,24 @@ fun SettingsScreen(
                                 .padding(end = 8.dp),
                         ) { Text(SettingsText.settings_keys_reset) }
                     }
-                    ListItem(
-                        colors = rowColors(),
-                        headlineContent = {
-                            Text(
-                                if (batteryExempt) SettingsText.settings_background_on else SettingsText.settings_background_off,
-                            )
-                        },
-                        supportingContent = { Text(SettingsText.settings_background_summary) },
-                        trailingContent = {
-                            if (batteryExempt) {
-                                TextButton(onClick = onBatteryRevoke) {
-                                    Text(SettingsText.settings_background_revoke)
-                                }
-                            } else {
-                                FilledTonalButton(onClick = onBatteryExempt) {
-                                    Text(SettingsText.settings_background_allow)
-                                }
-                            }
-                        },
+                    PermissionRow(
+                        state = if (batteryExempt) PermissionState.ON else PermissionState.OFF,
+                        title = SettingsText.settings_background_title,
+                        reason = SettingsText.settings_background_reason,
+                        howTo = SettingsText.settings_background_how,
+                        onAllow = onBatteryExempt,
+                        onManage = onBatteryRevoke,
+                    )
+                    PermissionRow(
+                        state = notifications,
+                        title = SettingsText.settings_notif_title,
+                        reason = SettingsText.settings_notif_reason,
+                        howTo = SettingsText.settings_notif_how,
+                        onAllow = onGrantMetaAccess,
+                        onManage = onGrantMetaAccess,
                     )
                 }
             }
-            item { SectionFooter(SettingsText.settings_keys_footer) }
 
             // --- Per-app capture --------------------------------------
             item { SettingsSectionLabel(SettingsText.settings_section_capture) }
@@ -509,6 +464,56 @@ internal fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
 /** Rows are transparent so the card's container colour shows through. */
 @Composable
 private fun rowColors() = ListItemDefaults.colors(containerColor = Color.Transparent)
+
+/**
+ * One permission: status icon, name, why it is needed and a button that leads
+ * to where Android lets the user change it. A button rather than a [Switch],
+ * because Airvia cannot flip these itself.
+ */
+@Composable
+private fun PermissionRow(
+    state: PermissionState,
+    title: String,
+    reason: String,
+    howTo: String,
+    onAllow: () -> Unit,
+    onManage: () -> Unit,
+) {
+    ListItem(
+        colors = rowColors(),
+        leadingContent = {
+            Icon(
+                if (state == PermissionState.ON) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                contentDescription = when (state) {
+                    PermissionState.ON -> SettingsText.settings_permission_on
+                    PermissionState.OFF -> SettingsText.settings_permission_off
+                    PermissionState.STOPPED -> SettingsText.settings_permission_stopped
+                },
+            )
+        },
+        headlineContent = { Text(title) },
+        supportingContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(reason)
+                if (state != PermissionState.ON) {
+                    Text(howTo, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        trailingContent = {
+            // A stopped service is already allowed; it needs managing.
+            if (state == PermissionState.OFF) {
+                FilledTonalButton(onClick = onAllow) {
+                    Text(SettingsText.settings_permission_allow)
+                }
+            } else {
+                TextButton(onClick = onManage) {
+                    Text(SettingsText.settings_permission_manage)
+                }
+            }
+        },
+    )
+}
 
 /**
  * A labelled on/off setting: a [ListItem] with a trailing [Switch]. The whole
