@@ -11,7 +11,7 @@ Set `JAVA_HOME` and `ANDROID_HOME` if they are not already in your environment.
 
 ```sh
 ./gradlew assembleDebug          # debug APK (debug-signed, installable with adb)
-./gradlew testDebugUnitTest      # JUnit port of the self-tests (app/src/test/kotlin/selftests/)
+./gradlew testDebugUnitTest      # JUnit tests (app/src/test/kotlin/)
 ./gradlew lintDebug              # lint
 ```
 
@@ -19,11 +19,10 @@ Release builds (`assembleRelease`) are signed only when `AIRVIA_KEYSTORE`,
 `AIRVIA_KEYSTORE_PASSWORD` and `AIRVIA_KEY_ALIAS` are set; otherwise the APK is
 unsigned.
 
-## Self-tests
+## Tests
 
-New self-tests go in `app/src/test/kotlin/selftests/` (unique `package
-selftests.<name>`, one call in `SelfTests.kt`). `tests/` is the maintainer's
-manual harness; keep a test's copy there in sync only if you touch it.
+New tests are JUnit classes in `app/src/test/kotlin/`, in the package of the
+code they test.
 
 ## UI and design
 

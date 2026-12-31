@@ -3,8 +3,8 @@ package com.opus.airvia.ap2
 /**
  * Sender identity headers real Apple senders put on every RTSP request
  * (1.3.11, issue #11). Airvia sent none of these; Sonos's stack is
- * stricter than HomePod's and 403s handshakes that lack them. Pure —
- * unit-tested without sockets in tests/test_1311.kt.
+ * stricter than HomePod's and 403s handshakes that lack them. Pure, no
+ * sockets.
  */
 object AppleSenderHeaders {
     /**
