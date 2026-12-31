@@ -145,7 +145,7 @@ class VolumeBarOverlay(private val ctx: Context) {
 
     /**
      * Dark pill: speaker icon, full-width track, filled level with a
-     * knob, percent. The fill glides to each new level; the icon stays
+     * knob. The fill glides to each new level; the icon stays
      * still (a pulse per step looked like shaking during a held key).
      */
     private class BarView(ctx: Context) : View(ctx) {
@@ -155,11 +155,6 @@ class VolumeBarOverlay(private val ctx: Context) {
         private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF0242428.toInt() }
         private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55FFFFFF }
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
-        private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFFFFFFF.toInt()
-            textSize = 14f * d
-            textAlign = Paint.Align.RIGHT
-        }
 
         // By name: this project's build compiles Kotlin before it
         // generates R, so R.drawable isn't visible to source files.
@@ -217,7 +212,7 @@ class VolumeBarOverlay(private val ctx: Context) {
             icon?.draw(c)
 
             val tl = ix + isz + 12 * d
-            val tr = w - 62 * d
+            val tr = w - 22 * d
             val th = 6 * d
             val ty = (h - th) / 2
             rect.set(tl, ty, tr, ty + th)
@@ -228,9 +223,6 @@ class VolumeBarOverlay(private val ctx: Context) {
             c.drawRoundRect(rect, th / 2, th / 2, fill)
             // Knob at the end of the fill.
             c.drawCircle(fx, h / 2, 6.5f * d, fill)
-
-            val base = h / 2 - (text.descent() + text.ascent()) / 2
-            c.drawText("${Math.round(shown)}%", w - 18 * d, base, text)
         }
     }
 
