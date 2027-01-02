@@ -385,9 +385,12 @@ class CastService : Service() {
                 ).build(),
             )
             .setOngoing(true)
-        // With Volume control permitted the buttons already work, so
+        // With Volume control running the buttons already work, so
         // the manual re-claim is only offered without it.
-        if (!VolumeKeyService.isEnabled(this)) {
+        if (NotificationText.offerTakeVolume(
+                VolumeKeyService.isEnabled(this), VolumeKeyService.connected,
+            )
+        ) {
             builder.addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_lock_silent_mode_off, "Take volume", takeVol,
@@ -411,7 +414,7 @@ class CastService : Service() {
 
     private var keyPermissionObserver: ContentObserver? = null
 
-    /** Redraw the notification when Volume control is turned on or off. */
+    /** Redraw the notification when Volume control is switched or (un)bound. */
     private fun registerKeyPermissionObserver() {
         if (keyPermissionObserver != null) return
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -423,9 +426,11 @@ class CastService : Service() {
             observer,
         )
         keyPermissionObserver = observer
+        VolumeKeyService.connectionListener = { updateNotification() }
     }
 
     private fun unregisterKeyPermissionObserver() {
+        VolumeKeyService.connectionListener = null
         keyPermissionObserver?.let { contentResolver.unregisterContentObserver(it) }
         keyPermissionObserver = null
     }

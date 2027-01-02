@@ -7,6 +7,15 @@ import org.junit.Test
 class NotificationTextTest {
 
     @Test
+    fun takeVolumeOfferedUnlessServiceIsRunning() {
+        val offer = NotificationText::offerTakeVolume
+        assertEquals("off", true, offer(false, false))
+        assertEquals("listed as enabled but not bound", true, offer(true, false))
+        assertEquals("switched off, not yet unbound", true, offer(false, true))
+        assertEquals("running", false, offer(true, true))
+    }
+
+    @Test
     fun speakerLine() {
         assertEquals("no sessions", "", NotificationText.speakers(emptyList()))
         assertEquals(

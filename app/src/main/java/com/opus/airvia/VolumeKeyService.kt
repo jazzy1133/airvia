@@ -61,6 +61,7 @@ class VolumeKeyService : AccessibilityService() {
         overlay = VolumeBarOverlay(this)
         VolumeKeys.providerListener = { onProviderCalled() }
         LogBus.log("[volume] key fallback service connected")
+        connectionListener?.invoke()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -243,6 +244,7 @@ class VolumeKeyService : AccessibilityService() {
         consumedDown.clear()
         fallback.onCastStop()
         seenEpoch = -1
+        connectionListener?.invoke()
     }
 
     companion object {
@@ -255,6 +257,9 @@ class VolumeKeyService : AccessibilityService() {
         @Volatile
         var connected = false
             private set
+
+        /** Called on the main thread after [connected] changes. */
+        var connectionListener: (() -> Unit)? = null
 
         /** Fallback step; matches the media-session path in [VolumeKeys]. */
         private const val STEP_PCT = 5
