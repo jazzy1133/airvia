@@ -216,8 +216,8 @@ fun SpeakerCard(
                     }
                     // Local drag state (1.3.1): while the finger is down the
                     // slider renders the FINGER's value, not the engine-polled
-                    // one; the finish commits, then external changes (keys,
-                    // notification) own the thumb again.
+                    // one; the finish commits, then external changes (hardware
+                    // keys) own the thumb again.
                     var dragVolume by remember(speaker.key) {
                         mutableStateOf<Float?>(null)
                     }

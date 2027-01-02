@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
@@ -15,8 +16,7 @@ import android.net.Network
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.view.View
-import android.widget.RemoteViews
+import android.provider.Settings
 
 /**
  * Foreground service that owns the cast pipeline: the MediaProjection
@@ -32,12 +32,7 @@ class CastService : Service() {
     companion object {
         private const val ACTION_START = "com.opus.airvia.START"
         private const val ACTION_STOP = "com.opus.airvia.STOP"
-        private const val ACTION_NOTIF_VOL = "com.opus.airvia.NOTIF_VOL"
-        private const val ACTION_NOTIF_STOP = "com.opus.airvia.NOTIF_STOP"
-        private const val ACTION_NOTIF_MUTE = "com.opus.airvia.NOTIF_MUTE"
         private const val ACTION_NOTIF_TAKE_VOL = "com.opus.airvia.NOTIF_TAKE_VOL"
-        private const val EXTRA_SP_KEY = "sp_key"
-        private const val EXTRA_DELTA = "delta"
         private const val EXTRA_RESULT_CODE = "resultCode"
         private const val EXTRA_DATA = "data"
         private const val NOTIF_ID = 42
@@ -138,28 +133,6 @@ class CastService : Service() {
             ACTION_STOP -> {
                 CastEngine.stopAll()
                 shutdown()
-            }
-            ACTION_NOTIF_VOL -> {
-                val key = intent.getStringExtra(EXTRA_SP_KEY)
-                val delta = intent.getIntExtra(EXTRA_DELTA, 0)
-                val ss = CastEngine.snapshot().firstOrNull { it.speaker.key == key }
-                if (ss != null && delta != 0) {
-                    CastEngine.setVolume(ss.speaker, ss.volumePct + delta)
-                    updateNotification()
-                }
-            }
-            ACTION_NOTIF_STOP -> {
-                val key = intent.getStringExtra(EXTRA_SP_KEY)
-                val ss = CastEngine.snapshot().firstOrNull { it.speaker.key == key }
-                if (ss != null) CastEngine.stopSpeaker(ss.speaker)
-            }
-            ACTION_NOTIF_MUTE -> {
-                val key = intent.getStringExtra(EXTRA_SP_KEY)
-                val ss = CastEngine.snapshot().firstOrNull { it.speaker.key == key }
-                if (ss != null) {
-                    CastEngine.setMuted(ss.speaker, !ss.muted)
-                    updateNotification()
-                }
             }
             ACTION_NOTIF_TAKE_VOL -> {
                 // Manual volume re-claim (1.3.2): fresh session, same
@@ -302,6 +275,7 @@ class CastService : Service() {
         } catch (_: Exception) {
         }
         registerNetworkCallback()
+        registerKeyPermissionObserver()
         CastEngine.placeholderProvider = {
             if (Prefs.placeholderMetadata(this)) {
                 CastEngine.PlaceholderTrack(
@@ -379,7 +353,8 @@ class CastService : Service() {
         }
     }
 
-    private fun buildNotification(text: String): Notification {
+    /** No "Airvia" title: the system header already names the app. */
+    private fun buildNotification(title: String, text: String? = null): Notification {
         val openApp = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java),
@@ -387,14 +362,6 @@ class CastService : Service() {
         )
         val stop = PendingIntent.getService(
             this, 1, stopIntent(this),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val picker = PendingIntent.getActivity(
-            this, 2,
-            Intent(this, PickerActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         // Manual volume re-claim (1.3.2): fresh session, stream untouched.
@@ -406,141 +373,66 @@ class CastService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_headset)
-            .setContentTitle("Airvia")
+            .setSmallIcon(notificationIcon())
+            .setContentTitle(title)
             .setContentText(text)
+            // Expanding shows every speaker when the line is too long.
+            .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(openApp)
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_media_pause, "Stop", stop,
                 ).build(),
             )
-            .addAction(
-                Notification.Action.Builder(
-                    android.R.drawable.ic_media_play, "Speakers", picker,
-                ).build(),
+            .setOngoing(true)
+        // With Volume control running the buttons already work, so
+        // the manual re-claim is only offered without it.
+        if (NotificationText.offerTakeVolume(
+                VolumeKeyService.isEnabled(this), VolumeKeyService.connected,
             )
-            .addAction(
+        ) {
+            builder.addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_lock_silent_mode_off, "Take volume", takeVol,
                 ).build(),
             )
-            .setOngoing(true)
-        // Expanded view: per-speaker volume/stop rows (1.3.0). Android
-        // gives apps no long-press callback on their own notification,
-        // so the expanded view + the Speakers action (picker sheet)
-        // are the faithful mechanisms — see research report §3.
-        // 1.3.14 (research Option 1): publish the remote-volume
-        // session on the notification so the system treats it as the
-        // currently-playing remote session and routes the hardware
-        // volume keys to it. MediaStyle and DecoratedCustomViewStyle
-        // share one style slot, so when the token is present the
-        // per-speaker custom big view is shown undecorated — the rows
-        // and the Stop/Speakers/"Take volume" actions are unchanged.
-        // Before the session exists (the first "Connecting…" build)
-        // the previous decorated form is kept.
-        val big = buildSpeakersView()
-        val sessionToken = VolumeKeys.sessionToken()
-        if (sessionToken != null) {
-            builder.setStyle(
-                Notification.MediaStyle()
-                    .setMediaSession(sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2),
-            )
-            if (big != null) {
-                builder.setCustomBigContentView(big)
-            }
-        } else if (big != null) {
-            builder.setCustomBigContentView(big)
-            builder.setStyle(Notification.DecoratedCustomViewStyle())
         }
+        // Deliberately not linked to the volume MediaSession: a
+        // MediaStyle notification is drawn by the system as a media
+        // player card, which drops these actions (and HyperOS hid it
+        // behind the playing app's card). The session stays active on
+        // its own for the hardware volume keys.
         return builder.build()
     }
 
-    private fun resId(name: String, type: String): Int =
-        resources.getIdentifier(name, type, packageName)
+    /** Looked up by name: the manual build generates R after Kotlin. */
+    private fun notificationIcon(): Int =
+        resources.getIdentifier("ic_notification", "drawable", packageName)
+            .takeIf { it != 0 } ?: applicationInfo.icon
 
-    /** RemoteViews with up to 3 live-session rows (name, −, %, +, stop). */
-    private fun buildSpeakersView(): RemoteViews? {
-        val layoutId = resId("notification_speakers", "layout")
-        if (layoutId == 0) return null
-        val sessions = CastEngine.snapshot()
-        if (sessions.isEmpty()) return null
-        val rv = RemoteViews(packageName, layoutId)
-        for (row in 1..3) {
-            val rowId = resId("notif_row$row", "id")
-            if (row - 1 >= sessions.size) {
-                rv.setViewVisibility(rowId, View.GONE)
-                continue
-            }
-            val ss = sessions[row - 1]
-            rv.setViewVisibility(rowId, View.VISIBLE)
-            rv.setTextViewText(
-                resId("notif_name$row", "id"),
-                "${ss.speaker.name} · ${ss.protocol}",
-            )
-            rv.setTextViewText(
-                resId("notif_pct$row", "id"),
-                "${ss.volumePct}%",
-            )
-            fun svcIntent(action: String, delta: Int): PendingIntent {
-                val intent = Intent(this, CastService::class.java).apply {
-                    this.action = action
-                    putExtra(EXTRA_SP_KEY, ss.speaker.key)
-                    putExtra(EXTRA_DELTA, delta)
-                }
-                return PendingIntent.getService(
-                    this,
-                    100 + row * 10 + (if (action == ACTION_NOTIF_STOP) 3 else delta / 5 + 1),
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or
-                        PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
-            rv.setOnClickPendingIntent(
-                resId("notif_down$row", "id"),
-                svcIntent(ACTION_NOTIF_VOL, -5),
-            )
-            rv.setOnClickPendingIntent(
-                resId("notif_up$row", "id"),
-                svcIntent(ACTION_NOTIF_VOL, 5),
-            )
-            // One-tap mute (1.3.2): silences this speaker only; the %
-            // readout already shows the sent level (0% while muted).
-            rv.setTextViewText(
-                resId("notif_mute$row", "id"),
-                if (ss.muted) "Unmute" else "Mute",
-            )
-            val muteIntent = Intent(this, CastService::class.java).apply {
-                action = ACTION_NOTIF_MUTE
-                putExtra(EXTRA_SP_KEY, ss.speaker.key)
-            }
-            rv.setOnClickPendingIntent(
-                resId("notif_mute$row", "id"),
-                PendingIntent.getService(
-                    this,
-                    100 + row * 10 + 7,
-                    muteIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or
-                        PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
-            rv.setOnClickPendingIntent(
-                resId("notif_stop$row", "id"),
-                svcIntent(ACTION_NOTIF_STOP, 0),
-            )
+    // --- Volume control permission -------------------------------------
+
+    private var keyPermissionObserver: ContentObserver? = null
+
+    /** Redraw the notification when Volume control is switched or (un)bound. */
+    private fun registerKeyPermissionObserver() {
+        if (keyPermissionObserver != null) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = updateNotification()
         }
-        val moreId = resId("notif_more", "id")
-        if (sessions.size > 3) {
-            rv.setViewVisibility(moreId, View.VISIBLE)
-            rv.setTextViewText(
-                moreId,
-                "+${sessions.size - 3} more — tap Speakers for all",
-            )
-        } else {
-            rv.setViewVisibility(moreId, View.GONE)
-        }
-        return rv
+        contentResolver.registerContentObserver(
+            Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+            false,
+            observer,
+        )
+        keyPermissionObserver = observer
+        VolumeKeyService.connectionListener = { updateNotification() }
+    }
+
+    private fun unregisterKeyPermissionObserver() {
+        VolumeKeyService.connectionListener = null
+        keyPermissionObserver?.let { contentResolver.unregisterContentObserver(it) }
+        keyPermissionObserver = null
     }
 
     // --- network-change assist for auto-reconnect -----------------------
@@ -576,24 +468,21 @@ class CastService : Service() {
 
     private fun updateNotification() {
         if (projection == null) return
-        val sessions = CastEngine.snapshot()
-        val text = when {
-            sessions.isEmpty() -> "Casting"
-            sessions.size == 1 -> {
-                val ss = sessions[0]
-                val verb = if (ss.state == CastEngine.State.STREAMING) {
-                    "Streaming all device audio"
-                } else {
-                    "Connecting…"
-                }
-                "${ss.speaker.name} — $verb"
-            }
-            else -> "Casting to ${sessions.size} speakers: " +
-                sessions.joinToString(", ") { it.speaker.name }
-        }
+        val names = NotificationText.speakers(
+            CastEngine.snapshot().map {
+                it.speaker.name to (it.state == CastEngine.State.STREAMING)
+            },
+        )
         try {
             getSystemService(NotificationManager::class.java)
-                .notify(NOTIF_ID, buildNotification(text))
+                .notify(
+                    NOTIF_ID,
+                    if (names.isEmpty()) {
+                        buildNotification("Casting")
+                    } else {
+                        buildNotification("Casting to", names)
+                    },
+                )
         } catch (_: Exception) {
         }
     }
@@ -634,6 +523,7 @@ class CastService : Service() {
         CastEngine.ptpWatchdogEnabled = null
         CastEngine.legacyAvrV2Enabled = null
         unregisterNetworkCallback()
+        unregisterKeyPermissionObserver()
         try {
             watcher?.stop()
         } catch (_: Exception) {

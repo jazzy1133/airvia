@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status bar icon: the launcher's "A" with sound waves, reduced to
+     solid shapes. Android uses only the alpha channel here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.6,5L10.4,5L17,21L13.9,21L12.6,17.5L5.4,17.5L4.1,21L1,21ZM9,8.1L6.4,15L11.6,15Z" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M14.5,6.5A4,4 0,0 1,17.5 9.5M15,2.5A8,8 0,0 1,21.5 9" />
+</vector>

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Airvia</string>
+    <string name="volume_key_service_name">Airvia volume buttons</string>
+    <string name="volume_key_service_desc">Needed if the volume buttons don\'t change the speaker\'s volume while casting. Airvia ignores all other keys and never reads your screen.</string>
 </resources>

@@ -1,4 +1,28 @@
-# Agent notes
+# Instructions for AI coding agents
+
+## Build and test
+
+Use **Gradle** (the wrapper in the repo root). Do not use `build.sh`,
+`build-gradle.sh` or anything under `scripts/` — those are the maintainer's
+manual release-gate build, not the contributor workflow.
+
+Requirements: JDK 17+ and the Android SDK (platform 34, build-tools 34.0.0).
+Set `JAVA_HOME` and `ANDROID_HOME` if they are not already in your environment.
+
+```sh
+./gradlew assembleDebug          # debug APK (debug-signed, installable with adb)
+./gradlew testDebugUnitTest      # JUnit tests (app/src/test/kotlin/)
+./gradlew lintDebug              # lint
+```
+
+Release builds (`assembleRelease`) are signed only when `AIRVIA_KEYSTORE`,
+`AIRVIA_KEYSTORE_PASSWORD` and `AIRVIA_KEY_ALIAS` are set; otherwise the APK is
+unsigned.
+
+## Tests
+
+New tests are JUnit classes in `app/src/test/kotlin/`, in the package of the
+code they test.
 
 ## UI and design
 

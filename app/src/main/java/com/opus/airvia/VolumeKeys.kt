@@ -35,6 +35,18 @@ object VolumeKeys {
     @Volatile
     private var provider: VolumeProvider? = null
 
+    /** Set by [VolumeKeyService]: told whenever a volume key (or the
+     *  system slider) reached our VolumeProvider, i.e. the primary
+     *  path worked. Main thread. */
+    @Volatile
+    var providerListener: (() -> Unit)? = null
+
+    /** Bumped on every cast start, so the key service can tell one
+     *  cast from the next. */
+    @Volatile
+    var castEpoch: Int = 0
+        private set
+
     /** Set by CastService: media-button stop/pause lands here. */
     @Volatile
     var stopHandler: (() -> Unit)? = null
@@ -50,9 +62,8 @@ object VolumeKeys {
         // probe degrades to "no signal" if the platform ever throws.
         registerAudioProbe(app)
         // Called on the main thread from CastService.setupPipeline:
-        // create synchronously so the session token is available for
-        // the notification's MediaStyle immediately (1.3.14). Off-main
-        // callers still defer to the main thread as before.
+        // create synchronously so the session exists as soon as init
+        // returns. Off-main callers defer to the main thread.
         if (Looper.myLooper() == Looper.getMainLooper()) {
             createSession(app)
         } else {
@@ -63,14 +74,6 @@ object VolumeKeys {
         }
     }
 
-    /** The session token for the cast notification's MediaStyle
-     *  (1.3.14). Null until [init] has created the session. */
-    fun sessionToken(): MediaSession.Token? = try {
-        session?.sessionToken
-    } catch (_: Exception) {
-        null
-    }
-
     /** Build the volume session + provider. Main thread only. */
     private fun createSession(app: Context) {
         val vp = object : VolumeProvider(
@@ -79,6 +82,8 @@ object VolumeKeys {
             CastEngine.volumePct,
         ) {
             override fun onSetVolumeTo(volume: Int) {
+                // Not a key: a slider (or another caller) must not count
+                // as proof that the hardware keys reach this session.
                 CastEngine.setAllVolumes(volume)
                 val current = volume.coerceIn(0, 100)
                 setCurrentVolume(current)
@@ -90,6 +95,7 @@ object VolumeKeys {
 
             override fun onAdjustVolume(direction: Int) {
                 if (direction != 0) {
+                    providerListener?.invoke()
                     CastEngine.stepAllVolumes(direction * 5)
                     val current = CastEngine.volumePct
                     setCurrentVolume(current)
@@ -318,8 +324,7 @@ object VolumeKeys {
      * thread, same session and token. The PLAYING re-entry from PAUSED
      * is a state transition, so AOSP moves the session to the top of
      * the stack — the one thing re-publishing PLAYING cannot do. No
-     * session recreation (unlike retake, so the notification's
-     * MediaStyle token stays valid and no rebuild is needed), no
+     * session recreation (unlike retake), no
      * delay between the two publishes, and publishing a state never
      * invokes the session callback, so the cast cannot stop.
      */
@@ -409,7 +414,8 @@ object VolumeKeys {
     }
 
     @Volatile
-    private var casting: Boolean = false
+    var casting: Boolean = false
+        private set
 
     /** True while setPlaybackToRemote is currently in effect (1.3.14
      *  diagnostic state for [logSessionState]). */
@@ -452,6 +458,7 @@ object VolumeKeys {
         val was = casting
         casting = active
         if (active && !was) {
+            castEpoch++
             publishBackedOff = false
             // 1.3.20 nit (PR #18 review): a foreign start edge from
             // before this cast must not make the first user pause

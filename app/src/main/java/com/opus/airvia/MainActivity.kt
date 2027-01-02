@@ -149,6 +149,15 @@ class MainActivity : ComponentActivity() {
     private var eqPreamp by mutableStateOf(0.0)
     private var nowPlaying by mutableStateOf<NowPlayingInfo?>(null)
     private var metaAccessGranted by mutableStateOf(false)
+    private var notificationsEnabled by mutableStateOf(true)
+    private var permissionPromptDone by mutableStateOf(true)
+    /** Android's own notification popup is up; our dialog waits for it. */
+    private var awaitingNotifPopup by mutableStateOf(false)
+    private var keyServiceEnabled by mutableStateOf(false)
+    private var keyServiceStuck by mutableStateOf(false)
+    private var batteryExempt by mutableStateOf(true)
+    private var keyLeakAt by mutableStateOf(0L)
+    private var keyRoutedAt by mutableStateOf(0L)
     private var installedApps by mutableStateOf<List<AppEntry>>(emptyList())
     private var selectedApps by mutableStateOf<Set<String>>(emptySet())
     private var placeholderMeta by mutableStateOf(true)
@@ -264,6 +273,7 @@ class MainActivity : ComponentActivity() {
         }
         handleAutoCastIntent(intent)
         showSplash = !splashShownThisProcess
+        permissionPromptDone = Prefs.permissionPromptDone(this)
         CastEngine.addListener(engineListener)
         discovery = SpeakerDiscovery(
             this,
@@ -277,6 +287,7 @@ class MainActivity : ComponentActivity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
+            awaitingNotifPopup = true
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
         loadInstalledApps()
@@ -315,7 +326,8 @@ class MainActivity : ComponentActivity() {
                 PinPromptDialog()
                 SpeakerOptionsDialog()
                 DoctorDialog()
-                UpdateDialog()
+                // One dialog at a time: the update offer waits its turn.
+                if (!PermissionPrompt()) UpdateDialog()
             }
         }
     }
@@ -417,6 +429,93 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val keyRecheck = object : Runnable {
+        private var tries = 0
+        override fun run() {
+            if (VolumeKeyService.connected) {
+                tries = 0
+                keyServiceEnabled = true
+                keyServiceStuck = false
+            } else if (++tries < 4) {
+                window.decorView.postDelayed(this, 1500)
+            } else {
+                tries = 0
+            }
+        }
+    }
+
+    private fun refreshKeyState() {
+        val listed = VolumeKeyService.isEnabled(this)
+        keyServiceEnabled = listed && VolumeKeyService.connected
+        keyServiceStuck = listed && !VolumeKeyService.connected
+        batteryExempt = VolumeKeyService.isBatteryExempt(this)
+        // The system may still be binding right after launch: re-check once.
+        window.decorView.removeCallbacks(keyRecheck)
+        if (keyServiceStuck) window.decorView.postDelayed(keyRecheck, 1500)
+        keyLeakAt = Prefs.keyLeakAt(this)
+        keyRoutedAt = Prefs.keyRoutedAt(this)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIF) {
+            notificationsEnabled = areNotificationsEnabled()
+            awaitingNotifPopup = false
+        }
+    }
+
+    private fun areNotificationsEnabled(): Boolean =
+        getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
+
+    /**
+     * First launch only: say which permissions are off and offer the way to
+     * the Settings tab. Returns true while the dialog is showing.
+     */
+    @Composable
+    private fun PermissionPrompt(): Boolean {
+        if (permissionPromptDone || showSplash || awaitingNotifPopup) return false
+        val missing = missingPermissions(
+            volumeState(keyServiceEnabled, keyServiceStuck),
+            background = batteryExempt,
+            notifications = notificationsEnabled,
+            access = metaAccessGranted,
+        )
+        val done = {
+            permissionPromptDone = true
+            Prefs.savePermissionPromptDone(this)
+        }
+        if (missing.isEmpty()) {
+            LaunchedEffect(Unit) { done() }
+            return false
+        }
+        AlertDialog(
+            onDismissRequest = done,
+            title = { Text(SettingsText.settings_prompt_title) },
+            text = {
+                Text(
+                    SettingsText.settings_prompt_text + "\n" +
+                        missing.joinToString("") { "\n•  $it" },
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    done()
+                    tab = 2
+                    showLogs = false
+                    showApps = false
+                }) { Text(SettingsText.settings_prompt_open) }
+            },
+            dismissButton = {
+                TextButton(onClick = done) { Text(SettingsText.settings_prompt_later) }
+            },
+        )
+        return true
+    }
+
     @Composable
     private fun UpdateDialog() {
         val offer = updateOffer ?: return
@@ -458,6 +557,8 @@ class MainActivity : ComponentActivity() {
         beginScanWindow()
         lastSpeaker = Prefs.lastSpeaker(this)
         metaAccessGranted = NowPlaying.accessGranted(this)
+        notificationsEnabled = areNotificationsEnabled()
+        refreshKeyState()
         discovery?.start()
         mainHandler.removeCallbacks(zeroResultsRecheck)
         mainHandler.postDelayed(zeroResultsRecheck, 6000)
@@ -662,6 +763,7 @@ class MainActivity : ComponentActivity() {
                             showLogs = false
                             showApps = false
                             metaAccessGranted = NowPlaying.accessGranted(this@MainActivity)
+                            refreshKeyState()
                         },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                         label = { Text("Settings") },
@@ -797,6 +899,35 @@ class MainActivity : ComponentActivity() {
                             showLogs = true
                         },
                         metaAccessGranted = metaAccessGranted,
+                        notificationsEnabled = notificationsEnabled,
+                        onManageNotifications = {
+                            try {
+                                startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                                )
+                            } catch (_: Exception) {
+                            }
+                        },
+                        keyServiceEnabled = keyServiceEnabled,
+                        keyServiceStuck = keyServiceStuck,
+                        batteryExempt = batteryExempt,
+                        onBatteryExempt = {
+                            VolumeKeyService.requestBatteryExemption(this@MainActivity)
+                        },
+                        onBatteryRevoke = {
+                            VolumeKeyService.openBatterySettings(this@MainActivity)
+                        },
+                        keyLeakAt = keyLeakAt,
+                        keyRoutedAt = keyRoutedAt,
+                        onOpenKeyService = {
+                            VolumeKeyService.openAccessibilitySettings(this@MainActivity)
+                        },
+                        onResetKeyCheck = {
+                            Prefs.clearKeyCheck(this@MainActivity)
+                            refreshKeyState()
+                            LogBus.log("[ui] volume-button detection reset")
+                        },
                         placeholderEnabled = placeholderMeta,
                         onTogglePlaceholder = { enabled ->
                             placeholderMeta = enabled
